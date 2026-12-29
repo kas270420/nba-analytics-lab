@@ -6,10 +6,10 @@ import pandas as pd
 import streamlit as st
 
 st.set_page_config(
-    page_title="NBA Council Lab · UI Pro",
+    page_title="NBA Council Lab · Full Width",
     page_icon="🏀",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="collapsed",
 )
 
 OWNER = "kas270420"
@@ -76,37 +76,40 @@ st.markdown("""
   @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
   html, body, [class*="css"] { font-family: 'Inter', sans-serif; }
   .stApp { background: #f4f6fa; }
-  .block-container { padding-top: 1.1rem; padding-bottom: 2rem; max-width: 1440px; }
+  .block-container { padding-top: 0.9rem; padding-bottom: 2rem; max-width: 100%; padding-left: 1.5rem; padding-right: 1.5rem; }
 
   .pro-header {
     background: linear-gradient(135deg, #0b1f3a 0%, #1d4ed8 100%);
-    color: #fff; padding: 18px 22px; border-radius: 16px;
+    color: #fff; padding: 14px 20px; border-radius: 14px;
     display: flex; justify-content: space-between; align-items: center;
-    box-shadow: 0 10px 25px rgba(15, 23, 42, 0.12); margin-bottom: 16px;
+    box-shadow: 0 8px 20px rgba(15, 23, 42, 0.12); margin-bottom: 10px;
   }
-  .pro-title { font-size: 1.25rem; font-weight: 800; letter-spacing: -0.02em; margin: 0; }
-  .pro-sub { font-size: 0.85rem; opacity: 0.85; margin-top: 2px; }
-  .gate-pill { padding: 6px 14px; border-radius: 999px; font-size: 0.78rem; font-weight: 700; letter-spacing: 0.04em; }
+  .pro-title { font-size: 1.2rem; font-weight: 800; letter-spacing: -0.02em; margin: 0; }
+  .pro-sub { font-size: 0.82rem; opacity: 0.85; }
+  .gate-pill { padding: 5px 13px; border-radius: 999px; font-size: 0.76rem; font-weight: 700; }
   .gate-ok { background: #dcfce7; color: #14532d; }
   .gate-hold { background: #fee2e2; color: #7f1d1d; }
 
-  .hero-card {
-    background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px;
-    padding: 18px 22px; margin-bottom: 14px; box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+  .menu-bar {
+    background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px;
+    padding: 10px 14px; margin-bottom: 12px; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
   }
-  .matchup-big { font-size: 1.65rem; font-weight: 800; color: #0f172a; letter-spacing: -0.03em; margin: 0; }
+  .hero-strip {
+    background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px;
+    padding: 14px 18px; margin-bottom: 12px;
+    display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;
+  }
+  .matchup-big { font-size: 1.45rem; font-weight: 800; color: #0f172a; margin: 0; }
   .meta-chip {
     display: inline-block; background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe;
-    padding: 3px 10px; border-radius: 999px; font-size: 0.76rem; font-weight: 600; margin-right: 6px;
+    padding: 2px 9px; border-radius: 999px; font-size: 0.74rem; font-weight: 600; margin-right: 6px;
   }
 
-  .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
-  .kpi-box {
-    background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 12px 14px;
-  }
-  .kpi-lbl { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; color: #64748b; font-weight: 700; }
-  .kpi-val { font-size: 1.35rem; font-weight: 800; color: #0f172a; font-variant-numeric: tabular-nums; margin-top: 2px; }
-  .kpi-hint { font-size: 0.76rem; color: #475569; margin-top: 2px; }
+  .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+  .kpi-box { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 11px 14px; }
+  .kpi-lbl { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; color: #64748b; font-weight: 700; }
+  .kpi-val { font-size: 1.3rem; font-weight: 800; color: #0f172a; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .kpi-hint { font-size: 0.75rem; color: #475569; margin-top: 2px; }
 
   .prob-card {
     background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px;
@@ -123,7 +126,7 @@ st.markdown("""
   .stTabs [data-baseweb="tab-list"] { gap: 6px; }
   .stTabs [data-baseweb="tab"] {
     background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px;
-    padding: 8px 14px; font-weight: 600; color: #334155;
+    padding: 7px 14px; font-weight: 600; color: #334155;
   }
   .stTabs [aria-selected="true"] {
     background: #0f2942 !important; color: #ffffff !important; border-color: #0f2942 !important;
@@ -232,7 +235,6 @@ gate_status, missing_md = check_council_gate()
 with st.sidebar:
     st.markdown("### Gobernanza del Consejo")
     injury_ok = st.checkbox("Cruce oficial + X confirmado", value=True)
-    n_sim = st.select_slider("Simulaciones Monte Carlo", options=[1000, 3000, 5000], value=5000)
     st.caption("Núcleo activo: Totales, Hándicap, Puntos, Rebotes y Asistencias.")
 
 if gate_status == "OK" and not injury_ok:
@@ -244,7 +246,7 @@ st.markdown(
     <div class="pro-header">
       <div>
         <div class="pro-title">NBA Council Lab · Broadcast Edition</div>
-        <div class="pro-sub">Simulación bottom-up · Consenso del Consejo · Lectura rápida estilo Sofascore</div>
+        <div class="pro-sub">Cartelera superior · Ancho completo · Consenso Monte Carlo</div>
       </div>
       <div class="gate-pill {pill_cls}">COUNCIL GATE: {gate_status}</div>
     </div>
@@ -278,47 +280,52 @@ games_all = con.execute("""
     LIMIT 120
 """).df()
 
-col_left, col_right = st.columns([1.1, 2.9], gap="large")
+# Menú superior de cartelera (ancho completo)
+st.markdown('<div class="menu-bar">', unsafe_allow_html=True)
+m1, m2, m3 = st.columns([1.4, 1.4, 4.2], gap="medium")
+date_options = [TODAY_STR] + [d for d in db_dates if d != TODAY_STR]
+selected_date = m1.selectbox("Fecha", date_options, index=0)
+n_sim = m2.select_slider("Simulaciones MC", options=[1000, 3000, 5000], value=5000)
 
-with col_left:
-    st.markdown("#### Cartelera")
-    date_options = [TODAY_STR] + [d for d in db_dates if d != TODAY_STR]
-    selected_date = st.selectbox("Fecha", date_options, index=0, label_visibility="collapsed")
+if selected_date == TODAY_STR:
+    sched_labels = [f"{h} · {v} @ {l}" for h, v, l, _ in TODAY_SCHEDULE_CST]
+    sel_sched = m3.pills("Cartelera de hoy (CST)", range(len(sched_labels)), format_func=lambda i: sched_labels[i], default=0)
+    if sel_sched is None:
+        sel_sched = 0
+    hora_cst, v_abbr, l_abbr, sede = TODAY_SCHEDULE_CST[sel_sched]
 
-    if selected_date == TODAY_STR:
-        sched_labels = [f"{h}  ·  {v} @ {l}" for h, v, l, _ in TODAY_SCHEDULE_CST]
-        sel_sched = st.radio("Partidos de hoy (CST)", range(len(sched_labels)), format_func=lambda i: sched_labels[i])
-        hora_cst, v_abbr, l_abbr, sede = TODAY_SCHEDULE_CST[sel_sched]
+    exact_matches = games_all[
+        games_all["teams"].apply(lambda ts: {v_abbr, l_abbr}.issubset({team_abbr(t) for t in ts}))
+    ].reset_index(drop=True)
 
-        exact_matches = games_all[
-            games_all["teams"].apply(lambda ts: {v_abbr, l_abbr}.issubset({team_abbr(t) for t in ts}))
-        ].reset_index(drop=True)
-
-        if not exact_matches.empty:
-            gid = exact_matches.loc[0, "game_id"]
-            allowed_teams = {v_abbr, l_abbr}
-            base_note = f"Duelo exacto · {exact_matches.loc[0, 'game_date']}"
-        else:
-            v_games = games_all[games_all["teams"].apply(lambda ts: v_abbr in {team_abbr(t) for t in ts})]
-            l_games = games_all[games_all["teams"].apply(lambda ts: l_abbr in {team_abbr(t) for t in ts})]
-            gids_pair = [g for g in [
-                v_games.iloc[0]["game_id"] if not v_games.empty else None,
-                l_games.iloc[0]["game_id"] if not l_games.empty else None,
-            ] if g is not None]
-            gid = "','".join(gids_pair)
-            allowed_teams = {v_abbr, l_abbr}
-            base_note = f"Último registro de {v_abbr} y {l_abbr}"
-
-        header_title = f"{v_abbr} @ {l_abbr}"
-        header_meta = f"{TODAY_STR} · {hora_cst} CST · {sede} · {base_note}"
+    if not exact_matches.empty:
+        gid = exact_matches.loc[0, "game_id"]
+        allowed_teams = {v_abbr, l_abbr}
+        base_note = f"Duelo exacto · {exact_matches.loc[0, 'game_date']}"
     else:
-        day_games = games_all[games_all["game_date"] == selected_date].reset_index(drop=True)
-        labels = [f"{' @ '.join(team_abbr(t) for t in r['teams'])}" for _, r in day_games.iterrows()]
-        sel_idx = st.radio("Partidos de la fecha", range(len(labels)), format_func=lambda i: labels[i])
-        gid = day_games.loc[sel_idx, "game_id"]
-        allowed_teams = {team_abbr(t) for t in day_games.loc[sel_idx, "teams"]}
-        header_title = labels[sel_idx]
-        header_meta = f"{selected_date} · Historial DuckDB"
+        v_games = games_all[games_all["teams"].apply(lambda ts: v_abbr in {team_abbr(t) for t in ts})]
+        l_games = games_all[games_all["teams"].apply(lambda ts: l_abbr in {team_abbr(t) for t in ts})]
+        gids_pair = [g for g in [
+            v_games.iloc[0]["game_id"] if not v_games.empty else None,
+            l_games.iloc[0]["game_id"] if not l_games.empty else None,
+        ] if g is not None]
+        gid = "','".join(gids_pair)
+        allowed_teams = {v_abbr, l_abbr}
+        base_note = f"Último registro de {v_abbr} y {l_abbr}"
+
+    header_title = f"{v_abbr} @ {l_abbr}"
+    header_meta = f"{TODAY_STR} · {hora_cst} CST · {sede} · {base_note}"
+else:
+    day_games = games_all[games_all["game_date"] == selected_date].reset_index(drop=True)
+    labels = [f"{' @ '.join(team_abbr(t) for t in r['teams'])}" for _, r in day_games.iterrows()]
+    sel_idx = m3.pills("Partidos de la fecha", range(len(labels)), format_func=lambda i: labels[i], default=0)
+    if sel_idx is None:
+        sel_idx = 0
+    gid = day_games.loc[sel_idx, "game_id"]
+    allowed_teams = {team_abbr(t) for t in day_games.loc[sel_idx, "teams"]}
+    header_title = labels[sel_idx]
+    header_meta = f"{selected_date} · Historial DuckDB"
+st.markdown('</div>', unsafe_allow_html=True)
 
 df_g = con.execute(f"""
     SELECT * FROM player_priors_multi
@@ -340,120 +347,117 @@ tot_p10, tot_p50, tot_p90 = np.percentile(tot_pts_sim, [10, 50, 90])
 top_idx = int(np.argmax(np.median(store["pts"], axis=1)))
 top_player = f"{df_g.loc[top_idx, 'player_name']} ({np.median(store['pts'][top_idx]):.0f} pts)"
 
-with col_right:
-    st.markdown(
-        f"""
-        <div class="hero-card">
-          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
-            <div>
-              <span class="meta-chip">NÚCLEO ACTIVO</span>
-              <span class="meta-chip">{n_sim:,} SIMULACIONES</span>
-              <h2 class="matchup-big" style="margin-top:8px;">{header_title}</h2>
-              <div style="color:#64748b;font-size:0.86rem;margin-top:4px;">{header_meta}</div>
-            </div>
-          </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+st.markdown(
+    f"""
+    <div class="hero-strip">
+      <div>
+        <span class="meta-chip">NÚCLEO ACTIVO</span>
+        <span class="meta-chip">{n_sim:,} SIMULACIONES</span>
+        <h2 class="matchup-big" style="margin-top:6px;">{header_title}</h2>
+        <div style="color:#64748b;font-size:0.84rem;">{header_meta}</div>
+      </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
-    st.markdown(
-        f"""
-        <div class="kpi-grid">
-          <div class="kpi-box"><div class="kpi-lbl">Total Proyectado (P50)</div><div class="kpi-val">{tot_p50:.1f}</div><div class="kpi-hint">Banda P10–P90: {tot_p10:.0f}–{tot_p90:.0f}</div></div>
-          <div class="kpi-box"><div class="kpi-lbl">Anotador Ancla</div><div class="kpi-val" style="font-size:1.05rem;">{top_player}</div><div class="kpi-hint">Mediana de simulación</div></div>
-          <div class="kpi-box"><div class="kpi-lbl">Top Probable</div><div class="kpi-val">{top5_likely[0][2]*100:.0f}%</div><div class="kpi-hint">{top5_likely[0][0][:34]}</div></div>
-          <div class="kpi-box"><div class="kpi-lbl">Cola Menos Probable</div><div class="kpi-val">{top5_unlikely[0][2]*100:.1f}%</div><div class="kpi-hint">{top5_unlikely[0][0][:34]}</div></div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+st.markdown(
+    f"""
+    <div class="kpi-grid">
+      <div class="kpi-box"><div class="kpi-lbl">Total Proyectado (P50)</div><div class="kpi-val">{tot_p50:.1f}</div><div class="kpi-hint">Banda P10–P90: {tot_p10:.0f}–{tot_p90:.0f}</div></div>
+      <div class="kpi-box"><div class="kpi-lbl">Anotador Ancla</div><div class="kpi-val" style="font-size:1.05rem;">{top_player}</div><div class="kpi-hint">Mediana de simulación</div></div>
+      <div class="kpi-box"><div class="kpi-lbl">Top Probable</div><div class="kpi-val">{top5_likely[0][2]*100:.0f}%</div><div class="kpi-hint">{top5_likely[0][0][:38]}</div></div>
+      <div class="kpi-box"><div class="kpi-lbl">Cola Menos Probable</div><div class="kpi-val">{top5_unlikely[0][2]*100:.1f}%</div><div class="kpi-hint">{top5_unlikely[0][0][:38]}</div></div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
-    tab_future, tab_probs, tab_teams, tab_edge = st.tabs([
-        "Future Box Score",
-        "Top 5 Probables / Improbables",
-        "Equipos & Rival",
-        "Playdoit Edge",
-    ])
+tab_future, tab_probs, tab_teams, tab_edge = st.tabs([
+    "Future Box Score",
+    "Top 5 Probables / Improbables",
+    "Equipos & Rival",
+    "Playdoit Edge",
+])
 
-    with tab_future:
-        equipos_visibles = [team_abbr(e) for e in equipos]
-        eq_filter = st.pills("Equipos en tabla", options=equipos_visibles, default=equipos_visibles, selection_mode="multi")
-        box = pd.DataFrame({
-            "Equipo": df_g["team_id"].map(team_abbr),
-            "Jugador": df_g["player_name"],
-            "Minutos Proyectados": df_g["min_prev10"].round(1),
-            "Puntos (P50)": np.median(store["pts"], axis=1).round(1),
-            "Rango Puntos (P10–P90)": [
-                f"{a:.0f}–{b:.0f}"
-                for a, b in zip(np.percentile(store["pts"], 10, axis=1), np.percentile(store["pts"], 90, axis=1))
-            ],
-            "Rebotes (P50)": np.median(store["reb"], axis=1).round(1),
-            "Asistencias (P50)": np.median(store["ast"], axis=1).round(1),
-            "Triples Anotados": np.median(store["fg3m"], axis=1).round(1) if "fg3m" in store else 0.0,
-            "Intentos de Triple": np.median(store["fg3a"], axis=1).round(1) if "fg3a" in store else 0.0,
-            "Intentos de Campo": np.median(store["fga"], axis=1).round(1) if "fga" in store else 0.0,
-            "Intentos de Tiro Libre": np.median(store["fta"], axis=1).round(1) if "fta" in store else 0.0,
-            "Pérdidas de Balón": np.median(store["tov"], axis=1).round(1) if "tov" in store else 0.0,
-            "Faltas Personales": np.median(store["pf"], axis=1).round(1) if "pf" in store else 0.0,
-        })
-        if eq_filter:
-            box = box[box["Equipo"].isin(eq_filter)]
-        st.dataframe(box, use_container_width=True, hide_index=True, height=460)
+with tab_future:
+    equipos_visibles = [team_abbr(e) for e in equipos]
+    eq_filter = st.pills("Equipos en tabla", options=equipos_visibles, default=equipos_visibles, selection_mode="multi")
+    box = pd.DataFrame({
+        "Equipo": df_g["team_id"].map(team_abbr),
+        "Jugador": df_g["player_name"],
+        "Minutos Proyectados": df_g["min_prev10"].round(1),
+        "Puntos (P50)": np.median(store["pts"], axis=1).round(1),
+        "Rango Puntos (P10–P90)": [
+            f"{a:.0f}–{b:.0f}"
+            for a, b in zip(np.percentile(store["pts"], 10, axis=1), np.percentile(store["pts"], 90, axis=1))
+        ],
+        "Rebotes (P50)": np.median(store["reb"], axis=1).round(1),
+        "Asistencias (P50)": np.median(store["ast"], axis=1).round(1),
+        "Triples Anotados": np.median(store["fg3m"], axis=1).round(1) if "fg3m" in store else 0.0,
+        "Intentos de Triple": np.median(store["fg3a"], axis=1).round(1) if "fg3a" in store else 0.0,
+        "Intentos de Campo": np.median(store["fga"], axis=1).round(1) if "fga" in store else 0.0,
+        "Intentos de Tiro Libre": np.median(store["fta"], axis=1).round(1) if "fta" in store else 0.0,
+        "Pérdidas de Balón": np.median(store["tov"], axis=1).round(1) if "tov" in store else 0.0,
+        "Faltas Personales": np.median(store["pf"], axis=1).round(1) if "pf" in store else 0.0,
+    })
+    if eq_filter:
+        box = box[box["Equipo"].isin(eq_filter)]
+    st.dataframe(box, use_container_width=True, hide_index=True, height=520)
 
-    with tab_probs:
-        c_pro, c_con = st.columns(2, gap="medium")
-        with c_pro:
-            st.markdown("#### 5 acciones muy probables")
-            for desc, tag, p in top5_likely:
-                pct = max(2.0, min(100.0, p * 100.0))
-                st.markdown(
-                    f"""
-                    <div class="prob-card pro">
-                      <div class="prob-top"><span>{desc}</span><span>{p*100:.1f}%</span></div>
-                      <div style="font-size:0.78rem;color:#64748b;margin-top:2px;">{tag}</div>
-                      <div class="prob-bar-bg"><div class="prob-bar-fill pro" style="width:{pct:.0f}%;"></div></div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-        with c_con:
-            st.markdown("#### 5 acciones nada probables")
-            for desc, tag, p in top5_unlikely:
-                pct = max(2.0, min(100.0, p * 100.0))
-                st.markdown(
-                    f"""
-                    <div class="prob-card con">
-                      <div class="prob-top"><span>{desc}</span><span>{p*100:.1f}%</span></div>
-                      <div style="font-size:0.78rem;color:#64748b;margin-top:2px;">{tag}</div>
-                      <div class="prob-bar-bg"><div class="prob-bar-fill con" style="width:{pct:.0f}%;"></div></div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
+with tab_probs:
+    c_pro, c_con = st.columns(2, gap="medium")
+    with c_pro:
+        st.markdown("#### 5 acciones muy probables")
+        for desc, tag, p in top5_likely:
+            pct = max(2.0, min(100.0, p * 100.0))
+            st.markdown(
+                f"""
+                <div class="prob-card pro">
+                  <div class="prob-top"><span>{desc}</span><span>{p*100:.1f}%</span></div>
+                  <div style="font-size:0.78rem;color:#64748b;margin-top:2px;">{tag}</div>
+                  <div class="prob-bar-bg"><div class="prob-bar-fill pro" style="width:{pct:.0f}%;"></div></div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+    with c_con:
+        st.markdown("#### 5 acciones nada probables")
+        for desc, tag, p in top5_unlikely:
+            pct = max(2.0, min(100.0, p * 100.0))
+            st.markdown(
+                f"""
+                <div class="prob-card con">
+                  <div class="prob-top"><span>{desc}</span><span>{p*100:.1f}%</span></div>
+                  <div style="font-size:0.78rem;color:#64748b;margin-top:2px;">{tag}</div>
+                  <div class="prob-bar-bg"><div class="prob-bar-fill con" style="width:{pct:.0f}%;"></div></div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
 
-    with tab_teams:
-        rows_t = []
-        for eq in equipos:
-            mask = (df_g["team_id"] == eq).to_numpy()
-            r = {"Equipo": f"{team_full(eq)} ({team_abbr(eq)})"}
-            for m, lbl in [
-                ("pts", "Puntos"), ("reb", "Rebotes"), ("ast", "Asistencias"),
-                ("fg3m", "Triples Anotados"), ("fg3a", "Intentos de Triple"),
-                ("fga", "Intentos de Campo"), ("fta", "Intentos de Tiro Libre"),
-                ("tov", "Pérdidas de Balón"), ("pf", "Faltas Personales"),
-            ]:
-                if m in store:
-                    tot = store[m][mask].sum(axis=0)
-                    r[lbl] = f"{np.median(tot):.1f} ({np.percentile(tot,10):.0f}–{np.percentile(tot,90):.0f})"
-            rows_t.append(r)
-        st.dataframe(pd.DataFrame(rows_t), use_container_width=True, hide_index=True)
+with tab_teams:
+    rows_t = []
+    for eq in equipos:
+        mask = (df_g["team_id"] == eq).to_numpy()
+        r = {"Equipo": f"{team_full(eq)} ({team_abbr(eq)})"}
+        for m, lbl in [
+            ("pts", "Puntos"), ("reb", "Rebotes"), ("ast", "Asistencias"),
+            ("fg3m", "Triples Anotados"), ("fg3a", "Intentos de Triple"),
+            ("fga", "Intentos de Campo"), ("fta", "Intentos de Tiro Libre"),
+            ("tov", "Pérdidas de Balón"), ("pf", "Faltas Personales"),
+        ]:
+            if m in store:
+                tot = store[m][mask].sum(axis=0)
+                r[lbl] = f"{np.median(tot):.1f} ({np.percentile(tot,10):.0f}–{np.percentile(tot,90):.0f})"
+        rows_t.append(r)
+    st.dataframe(pd.DataFrame(rows_t), use_container_width=True, hide_index=True)
 
-    with tab_edge:
-        c1, c2, c3 = st.columns(3)
-        line_pts = c1.number_input("Línea Total Puntos (Playdoit)", value=233.5, step=0.5)
-        odds_over = c2.number_input("Cuota Americana Over", value=-112.0, step=1.0)
-        p_over = float(np.mean(tot_pts_sim > line_pts))
-        p_imp = implied_prob_american(odds_over)
-        edge = p_over - p_imp
-        c3.metric("Ventaja (Modelo - Implícita)", f"{edge*100:+.1f}%", "CANDIDATE" if edge >= 0.03 else "NO_BET")
+with tab_edge:
+    c1, c2, c3 = st.columns(3)
+    line_pts = c1.number_input("Línea Total Puntos (Playdoit)", value=233.5, step=0.5)
+    odds_over = c2.number_input("Cuota Americana Over", value=-112.0, step=1.0)
+    p_over = float(np.mean(tot_pts_sim > line_pts))
+    p_imp = implied_prob_american(odds_over)
+    edge = p_over - p_imp
+    c3.metric("Ventaja (Modelo - Implícita)", f"{edge*100:+.1f}%", "CANDIDATE" if edge >= 0.03 else "NO_BET")
