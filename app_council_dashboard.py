@@ -6,7 +6,7 @@ import pandas as pd
 import streamlit as st
 
 st.set_page_config(
-    page_title="NBA m1ndy Lab · Broadcast",
+    page_title="NBA Lab · Broadcast",
     page_icon="",
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -35,6 +35,24 @@ NBA_TEAM_NAMES = {
     "1610612757": ("POR", "Portland Trail Blazers"), "1610612758": ("SAC", "Sacramento Kings"),
     "1610612759": ("SAS", "San Antonio Spurs"), "1610612761": ("TOR", "Toronto Raptors"),
     "1610612762": ("UTA", "Utah Jazz"), "1610612764": ("WAS", "Washington Wizards"),
+}
+
+# Respaldo directo para evitar IDs numéricos cuando la DB no trae player_name
+FALLBACK_NAMES = {
+    "203468": "CJ McCollum",
+    "1626181": "Norman Powell",
+    "1629027": "Trae Young",
+    "1629631": "De'Andre Hunter",
+    "1629638": "Nickeil Alexander-Walker",
+    "1629651": "Terance Mann",
+    "1629652": "Luguentz Dort",
+    "1630168": "Onyeka Okongwu",
+    "1630200": "Tre Jones",
+    "1630552": "Jalen Johnson",
+    "1630700": "Dyson Daniels",
+    "1641824": "Matas Buzelis",
+    "1643410": "Kasparas Jakucionis",
+    "1643412": "Zaccharie Risacher",
 }
 
 TODAY_SCHEDULE_CST = [
@@ -70,23 +88,17 @@ st.markdown("""
   .gate-pill { padding: 5px 13px; border-radius: 999px; font-size: 0.76rem; font-weight: 700; }
   .gate-ok { background: #dcfce7; color: #14532d; }
   .gate-hold { background: #fee2e2; color: #7f1d1d; }
-  .menu-bar, .hero-strip, .kpi-box, .mind-card, .cmp-box { background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; }
+  .menu-bar, .hero-strip, .kpi-box, .note-card, .slate-box { background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; }
   .menu-bar { padding: 10px 14px; margin-bottom: 12px; }
   .hero-strip { padding: 14px 18px; margin-bottom: 12px; }
   .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
   .kpi-box { padding: 11px 14px; }
   .kpi-lbl { font-size: 0.7rem; text-transform: uppercase; color: #64748b; font-weight: 700; }
   .kpi-val { font-size: 1.35rem; font-weight: 800; color: #0f172a; font-variant-numeric: tabular-nums; }
-  .prob-card { background: #fff; border: 1px solid #e2e8f0; border-left: 4px solid #16a34a; border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; }
+  .prob-card { background: #fff; border: 1px solid #e2e8f0; border-left: 4px solid #16a34a; border-radius: 12px; padding: 11px 14px; margin-bottom: 9px; }
   .prob-top { display: flex; justify-content: space-between; font-weight: 700; color: #0f172a; }
-  .prob-bar-bg { width: 100%; height: 6px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin-top: 8px; }
-  .prob-bar-fill { height: 100%; background: #16a34a; }
-  .mind-card { padding: 14px 16px; margin-bottom: 10px; border-left: 4px solid #16a34a; }
-  .cmp-box { padding: 14px 16px; margin-bottom: 10px; }
-  .cmp-head { display: flex; justify-content: space-between; font-weight: 700; margin-bottom: 6px; color: #0f172a; }
-  .cmp-track { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: #e2e8f0; }
-  .cmp-left { background: #16a34a; }
-  .cmp-right { background: #2563eb; }
+  .note-card { padding: 13px 16px; margin-bottom: 10px; border-left: 4px solid #1d4ed8; }
+  .slate-box { padding: 16px 18px; margin-bottom: 14px; border-top: 4px solid #0b1f3a; }
   div[data-testid="stDataFrame"] { font-variant-numeric: tabular-nums; }
 </style>
 """, unsafe_allow_html=True)
@@ -102,33 +114,33 @@ def team_full(tid):
     return NBA_TEAM_NAMES[s][1] if s in NBA_TEAM_NAMES else s
 
 
-def load_player_name_catalog(con, tables_now):
-    catalog = {}
+def load_name_catalog(con, tables_now):
+    cat = dict(FALLBACK_NAMES)
     if os.path.exists("audits/player_names.csv"):
         df_c = pd.read_csv("audits/player_names.csv")
         for _, r in df_c.iterrows():
             pid = str(r.get("player_id", "")).strip()
             nm = str(r.get("player_name", "")).strip()
             if pid and nm:
-                catalog[pid] = nm
+                cat[pid] = nm
     if "player_dim" in tables_now:
         df_d = con.execute("SELECT CAST(player_id AS VARCHAR) AS player_id, player_name FROM player_dim").df()
         for _, r in df_d.iterrows():
             pid = str(r.get("player_id", "")).strip()
             nm = str(r.get("player_name", "")).strip()
             if pid and nm:
-                catalog[pid] = nm
-    return catalog
+                cat[pid] = nm
+    return cat
 
 
-def resolve_player_name(pid, raw_name, catalog):
+def resolve_name(pid, raw_name, cat):
     spid = str(pid).strip()
-    if spid in catalog and catalog[spid]:
-        return catalog[spid]
+    if spid in cat and cat[spid]:
+        return cat[spid]
     sraw = str(raw_name).strip() if pd.notna(raw_name) else ""
-    if sraw and not sraw.startswith("Jugador "):
+    if sraw and not sraw.startswith("Jugador ") and not sraw.startswith("ID "):
         return sraw
-    return f"ID {spid}"
+    return f"Jugador #{spid[-4:]}"
 
 
 def r_int(val):
@@ -178,10 +190,10 @@ def simulate_game(df_g: pd.DataFrame, n_sim: int = 3000, seed: int = 42):
     return store
 
 
-def top5_probables_by_team(df_g, store, target_team_abbr):
-    pool = []
-    for idx, (_, row) in enumerate(df_g.iterrows()):
-        if team_abbr(row["team_id"]) != target_team_abbr:
+def top5_team_picks(df_g, store, target_abbr):
+    picks = []
+    for idx, row in df_g.iterrows():
+        if team_abbr(row["team_id"]) != target_abbr:
             continue
         if float(row["min_prev10"]) < 18:
             continue
@@ -192,14 +204,15 @@ def top5_probables_by_team(df_g, store, target_team_abbr):
             med = float(np.median(store[m][idx]))
             if med < 2.0:
                 continue
-            piso_line = max(1, int(np.floor(med * 0.70)))
-            p_piso = float(np.mean(store[m][idx] >= piso_line))
-            pool.append({
-                "desc": f"{player} · {piso_line}+ {lbl}",
-                "tag": f"Esperado: {int(round(med))} {lbl.lower()}",
-                "prob": int(round(p_piso * 100)),
+            line = max(1, int(np.floor(med * 0.70)))
+            prob = int(round(float(np.mean(store[m][idx] >= line)) * 100))
+            picks.append({
+                "jugador": player,
+                "linea": f"{line}+ {lbl}",
+                "esperado": int(round(med)),
+                "prob": prob,
             })
-    return sorted(pool, key=lambda x: x["prob"], reverse=True)[:5]
+    return sorted(picks, key=lambda x: x["prob"], reverse=True)[:5]
 
 
 def is_met(actual, mn, mx, market_key):
@@ -211,7 +224,7 @@ def is_met(actual, mn, mx, market_key):
     return (float(mn) - 1.0) <= a <= (float(mx) + 1.0)
 
 
-def green_only_css(flag):
+def green_css(flag):
     return "background-color: #dcfce7; color: #14532d; font-weight: 700;" if flag else ""
 
 
@@ -223,7 +236,7 @@ if gate_status == "OK" and not injury_ok:
 
 pill_cls = "gate-ok" if gate_status == "OK" else "gate-hold"
 st.markdown(
-    f'<div class="pro-header"><div><b>NBA m1ndy Lab</b> · Broadcast Edition</div>'
+    f'<div class="pro-header"><div><b>NBA Lab</b> · Proyecciones y Auditoría</div>'
     f'<span class="gate-pill {pill_cls}">GATE: {gate_status}</span></div>',
     unsafe_allow_html=True,
 )
@@ -236,7 +249,7 @@ if "player_priors_multi" not in tables_now:
     st.error(f"Falta `player_priors_multi`. Tablas: {sorted(tables_now)}")
     st.stop()
 
-catalog = load_player_name_catalog(con, tables_now)
+cat = load_name_catalog(con, tables_now)
 
 db_dates = con.execute(
     "SELECT DISTINCT SUBSTR(CAST(game_date AS VARCHAR), 1, 10) AS d FROM player_priors_multi ORDER BY d DESC"
@@ -244,13 +257,16 @@ db_dates = con.execute(
 games_all = con.execute("""
     SELECT game_id, SUBSTR(CAST(game_date AS VARCHAR), 1, 10) AS game_date, LIST(DISTINCT team_id) AS teams
     FROM player_priors_multi WHERE games_prev10 >= 3
-    GROUP BY game_id, game_date ORDER BY game_date DESC, game_id DESC LIMIT 120
+    GROUP BY game_id, game_date ORDER BY game_date DESC, game_id DESC LIMIT 180
 """).df()
 
+if "show_slate_summary" not in st.session_state:
+    st.session_state["show_slate_summary"] = False
+
 st.markdown('<div class="menu-bar">', unsafe_allow_html=True)
-m1, m2, m3 = st.columns([1.4, 1.4, 4.2], gap="medium")
+m1, m2, m3, m4 = st.columns([1.3, 1.3, 3.6, 1.3], gap="medium")
 selected_date = m1.selectbox("Fecha", [TODAY_STR] + [d for d in db_dates if d != TODAY_STR], index=0)
-n_sim = m2.select_slider("Simulaciones MC", options=[1000, 3000, 5000], value=5000)
+n_sim = m2.select_slider("Simulaciones", options=[1000, 3000, 5000], value=5000)
 
 if selected_date == TODAY_STR:
     sched_labels = [f"{h} · {v} @ {l}" for h, v, l, _ in TODAY_SCHEDULE_CST]
@@ -281,8 +297,59 @@ else:
     home_abbr = eq_list[1] if len(eq_list) > 1 else away_abbr
     allowed_teams = set(eq_list)
     header_title = labels[sel_idx]
-    header_meta = f"{selected_date} · Historial DuckDB"
+    header_meta = f"{selected_date} · Historial"
+
+if m4.button("Resumen jornada", use_container_width=True):
+    st.session_state["show_slate_summary"] = not st.session_state["show_slate_summary"]
 st.markdown('</div>', unsafe_allow_html=True)
+
+# Análisis general de la jornada (activado por botón)
+if st.session_state["show_slate_summary"]:
+    day_df = con.execute(
+        "SELECT * FROM player_priors_multi WHERE SUBSTR(CAST(game_date AS VARCHAR), 1, 10) = ? AND games_prev10 >= 3 AND min_prev10 IS NOT NULL",
+        [selected_date],
+    ).df()
+    st.markdown('<div class="slate-box">', unsafe_allow_html=True)
+    st.markdown(f"### Análisis general de la jornada · {selected_date}")
+    if day_df.empty:
+        st.info("No hay partidos cerrados en esta fecha para calcular el acumulado de la jornada.")
+    else:
+        day_df["eq"] = day_df["team_id"].map(team_abbr)
+        criterios = [
+            ("pts", "Puntos"), ("reb", "Rebotes"), ("ast", "Asistencias"),
+            ("fg3m", "Triples"), ("fga", "Intentos Campo"), ("fg3a", "Intentos 3P"),
+            ("fta", "Intentos Libres"), ("tov", "Pérdidas"), ("pf", "Faltas"),
+        ]
+        res_rows = []
+        for mk, lbl in criterios:
+            if mk not in day_df.columns:
+                continue
+            vals = day_df[mk].dropna()
+            esp = day_df[f"rpm_prev10_{mk}"] * day_df["min_prev10"] if f"rpm_prev10_{mk}" in day_df.columns else None
+            if esp is not None:
+                valid = day_df[mk].notna() & esp.notna()
+                hits = (np.abs(day_df.loc[valid, mk] - esp.loc[valid]) <= np.maximum(2.0, esp.loc[valid] * 0.35))
+                pct = int(round(hits.mean() * 100)) if len(hits) else 0
+                eval_n = int(len(hits))
+            else:
+                pct, eval_n = 0, 0
+            res_rows.append({"Criterio": lbl, "Evaluados": eval_n, "Acierto %": pct})
+        df_slate = pd.DataFrame(res_rows)
+        st.dataframe(df_slate, use_container_width=True, hide_index=True)
+
+        team_vol = day_df.groupby("eq", as_index=False).agg(
+            Jugadores=("player_id", "nunique"),
+            Minutos_Total=("min_prev10", lambda s: int(round(s.sum()))),
+            Puntos_Real=("pts", lambda s: int(round(s.fillna(0).sum()))),
+        ).sort_values("Puntos_Real", ascending=False)
+        col_a, col_b = st.columns(2)
+        with col_a:
+            st.markdown("**Mayor volumen ofensivo del día**")
+            st.dataframe(team_vol.head(3), use_container_width=True, hide_index=True)
+        with col_b:
+            st.markdown("**Menor volumen ofensivo del día**")
+            st.dataframe(team_vol.tail(3).sort_values("Puntos_Real"), use_container_width=True, hide_index=True)
+    st.markdown('</div>', unsafe_allow_html=True)
 
 placeholders = ", ".join(["?"] * len(gid_list))
 df_g = con.execute(
@@ -300,7 +367,7 @@ df_g = df_g[df_g["team_abbr_tmp"].isin(allowed_teams)].sort_values(
 df_g = df_g.drop_duplicates(subset=["team_abbr_tmp", "player_id"], keep="first").reset_index(drop=True)
 raw_col = "player_name_resolved" if "player_name_resolved" in df_g.columns else ("player_name" if "player_name" in df_g.columns else None)
 raw_vals = df_g[raw_col].tolist() if raw_col else [""] * len(df_g)
-df_g["display_name"] = [resolve_player_name(p, n, catalog) for p, n in zip(df_g["player_id"], raw_vals)]
+df_g["display_name"] = [resolve_name(p, n, cat) for p, n in zip(df_g["player_id"], raw_vals)]
 
 equipos = sorted(df_g["team_id"].unique().tolist(), key=team_abbr)
 store = simulate_game(df_g, n_sim=n_sim)
@@ -314,7 +381,7 @@ st.markdown(
 )
 st.markdown(
     f'<div class="kpi-grid">'
-    f'<div class="kpi-box"><div class="kpi-lbl">Total Esperado</div><div class="kpi-val">{int(round(tot_exp))}</div></div>'
+    f'<div class="kpi-box"><div class="kpi-lbl">Puntos Esperados</div><div class="kpi-val">{int(round(tot_exp))}</div></div>'
     f'<div class="kpi-box"><div class="kpi-lbl">Rango Min–Max</div><div class="kpi-val">{int(round(tot_min))}–{int(round(tot_max))}</div></div>'
     f'<div class="kpi-box"><div class="kpi-lbl">Local</div><div class="kpi-val">{home_abbr}</div></div>'
     f'<div class="kpi-box"><div class="kpi-lbl">Visitante</div><div class="kpi-val">{away_abbr}</div></div>'
@@ -322,7 +389,6 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# Matriz m1ndy por jugador (enteros, sin decimales)
 matrix_rows = []
 met_lookup = {}
 for idx, row in df_g.iterrows():
@@ -375,7 +441,7 @@ for idx, row in df_g.iterrows():
         "Ast · Min": int(round(a_min)),
         "Ast · Max": int(round(a_max)),
         "Ast · Real": ast_real,
-        "Triples · Esperado": fg3_exp,
+        "Triples": fg3_exp,
         "Intentos 3P": fg3a_exp,
         "Intentos Campo": fga_exp,
         "Intentos Libres": fta_exp,
@@ -385,13 +451,12 @@ for idx, row in df_g.iterrows():
 
 df_matrix = pd.DataFrame(matrix_rows)
 
-tab_future, tab_probs, tab_teams, tab_audit, tab_minds, tab_instab = st.tabs([
+tab_future, tab_probs, tab_teams, tab_sem, tab_conc = st.tabs([
     "Future Box Score",
     "Top 5 Probables",
     "Equipos & Rival",
-    "Semáforo / Post-Mortem",
-    "m1ndy",
-    "Inestabilidad",
+    "Semáforo",
+    "Conclusiones",
 ])
 
 with tab_future:
@@ -403,12 +468,8 @@ with tab_future:
         "Pts · Esperado": "pts", "Pts · Real": "pts",
         "Reb · Esperado": "reb", "Reb · Real": "reb",
         "Ast · Esperado": "ast", "Ast · Real": "ast",
-        "Triples · Esperado": "fg3m",
-        "Intentos 3P": "fg3a",
-        "Intentos Campo": "fga",
-        "Intentos Libres": "fta",
-        "Pérdidas": "tov",
-        "Faltas": "pf",
+        "Triples": "fg3m", "Intentos 3P": "fg3a", "Intentos Campo": "fga",
+        "Intentos Libres": "fta", "Pérdidas": "tov", "Faltas": "pf",
     }
 
     def style_green_only(row):
@@ -416,7 +477,7 @@ with tab_future:
         flags = met_lookup.get(row.name, {})
         for col_name, m_key in col_map.items():
             if col_name in row.index and flags.get(m_key, False):
-                styles[row.index.get_loc(col_name)] = green_only_css(True)
+                styles[row.index.get_loc(col_name)] = green_css(True)
         return styles
 
     styled_matrix = view_m.style.apply(style_green_only, axis=1).format(
@@ -438,91 +499,97 @@ with tab_probs:
     c_home, c_away = st.columns(2, gap="medium")
     with c_home:
         st.markdown(f"#### Local · {home_abbr} (Top 5 probables)")
-        for ev in top5_probables_by_team(df_g, store, home_abbr):
+        for p in top5_team_picks(df_g, store, home_abbr):
             st.markdown(
-                f'<div class="prob-card"><div class="prob-top"><span>{ev["desc"]}</span><span>{ev["prob"]}%</span></div>'
-                f'<div style="font-size:0.78rem;color:#64748b;">{ev["tag"]}</div>'
-                f'<div class="prob-bar-bg"><div class="prob-bar-fill" style="width:{max(2,ev["prob"])}%;"></div></div></div>',
+                f'<div class="prob-card"><div class="prob-top"><span>{p["jugador"]} · {p["linea"]}</span><span>{p["prob"]}%</span></div>'
+                f'<div style="font-size:0.8rem;color:#64748b;">Proyección esperada: {p["esperado"]}</div></div>',
                 unsafe_allow_html=True,
             )
     with c_away:
         st.markdown(f"#### Visitante · {away_abbr} (Top 5 probables)")
-        for ev in top5_probables_by_team(df_g, store, away_abbr):
+        for p in top5_team_picks(df_g, store, away_abbr):
             st.markdown(
-                f'<div class="prob-card"><div class="prob-top"><span>{ev["desc"]}</span><span>{ev["prob"]}%</span></div>'
-                f'<div style="font-size:0.78rem;color:#64748b;">{ev["tag"]}</div>'
-                f'<div class="prob-bar-bg"><div class="prob-bar-fill" style="width:{max(2,ev["prob"])}%;"></div></div></div>',
+                f'<div class="prob-card"><div class="prob-top"><span>{p["jugador"]} · {p["linea"]}</span><span>{p["prob"]}%</span></div>'
+                f'<div style="font-size:0.8rem;color:#64748b;">Proyección esperada: {p["esperado"]}</div></div>',
                 unsafe_allow_html=True,
             )
 
 with tab_teams:
-    team_totals = {}
+    rows_t = []
+    team_met_flags = {}
     for eq in equipos:
         mask = (df_g["team_id"] == eq).to_numpy()
         abbr = team_abbr(eq)
-        team_totals[abbr] = {
-            m: int(round(float(np.median(store[m][mask].sum(axis=0)))))
-            for m in ["pts", "reb", "ast", "fg3m", "fga", "fta", "tov", "pf"]
-            if m in store
-        }
+        idxs = df_g.index[mask].tolist()
+        r = {"Equipo": f"{team_full(eq)} ({abbr})"}
+        flags_t = {}
+        for m, lbl in [
+            ("pts", "Puntos"), ("reb", "Rebotes"), ("ast", "Asistencias"),
+            ("fg3m", "Triples"), ("fga", "Intentos Campo"), ("fta", "Intentos Libres"),
+            ("tov", "Pérdidas"), ("pf", "Faltas"),
+        ]:
+            if m in store:
+                tot = store[m][mask].sum(axis=0)
+                exp_t = int(round(float(np.median(tot))))
+                min_t = int(round(float(np.percentile(tot, 10))))
+                max_t = int(round(float(np.percentile(tot, 90))))
+                r[lbl] = f"{exp_t} ({min_t}–{max_t})"
+                flags_t[lbl] = any(met_lookup.get(i, {}).get(m, False) for i in idxs)
+        team_met_flags[r["Equipo"]] = flags_t
+        rows_t.append(r)
 
-    for lbl, m_key in [
-        ("Puntos", "pts"), ("Rebotes", "reb"), ("Asistencias", "ast"),
-        ("Triples", "fg3m"), ("Intentos de Campo", "fga"), ("Tiros Libres", "fta"),
-        ("Pérdidas", "tov"), ("Faltas", "pf"),
-    ]:
-        v_left = team_totals.get(away_abbr, {}).get(m_key, 0)
-        v_right = team_totals.get(home_abbr, {}).get(m_key, 0)
-        total = max(1, v_left + v_right)
-        pct_l = int(round(v_left / total * 100))
-        pct_r = 100 - pct_l
-        badge = " · VERDE" if (v_left > 0 and v_right > 0) else ""
-        st.markdown(
-            f'<div class="cmp-box"><div class="cmp-head"><span>{away_abbr}: {v_left}</span>'
-            f'<span>{lbl}{badge}</span><span>{home_abbr}: {v_right}</span></div>'
-            f'<div class="cmp-track"><div class="cmp-left" style="width:{pct_l}%;"></div>'
-            f'<div class="cmp-right" style="width:{pct_r}%;"></div></div></div>',
-            unsafe_allow_html=True,
-        )
+    df_teams = pd.DataFrame(rows_t)
+    def style_teams_green(row):
+        styles = [""] * len(row)
+        fmap = team_met_flags.get(row["Equipo"], {})
+        for col, ok in fmap.items():
+            if ok and col in row.index:
+                styles[row.index.get_loc(col)] = green_css(True)
+        return styles
 
-with tab_audit:
-    audit_rows = []
+    st.dataframe(df_teams.style.apply(style_teams_green, axis=1), use_container_width=True, hide_index=True)
+
+with tab_sem:
+    st.markdown("#### Porcentaje de aciertos por criterio")
+    crit_defs = [
+        ("pts", "Puntos"), ("reb", "Rebotes"), ("ast", "Asistencias"),
+        ("fg3m", "Triples"), ("fga", "Intentos Campo"), ("fg3a", "Intentos 3P"),
+        ("fta", "Intentos Libres"), ("tov", "Pérdidas"), ("pf", "Faltas"),
+    ]
+    chart_rows = []
+    for mk, lbl in crit_defs:
+        vals = [met_lookup[i].get(mk, False) for i in df_g.index]
+        pct = int(round(np.mean(vals) * 100)) if vals else 0
+        chart_rows.append({"Criterio": lbl, "Acierto %": pct})
+    df_chart = pd.DataFrame(chart_rows).set_index("Criterio")
+    st.bar_chart(df_chart, height=280)
+
+    sem_rows = []
     for idx, row in df_g.iterrows():
         flags = met_lookup.get(idx, {})
-        for m_key, lbl, exp_c, min_c, max_c, real_c in [
+        for mk, lbl, exp_c, min_c, max_c, real_c in [
             ("pts", "Puntos", "Pts · Esperado", "Pts · Min", "Pts · Max", "Pts · Real"),
             ("reb", "Rebotes", "Reb · Esperado", "Reb · Min", "Reb · Max", "Reb · Real"),
             ("ast", "Asistencias", "Ast · Esperado", "Ast · Min", "Ast · Max", "Ast · Real"),
         ]:
             r_item = df_matrix.loc[idx]
-            cumplido = bool(flags.get(m_key, False))
-            audit_rows.append({
+            ok = bool(flags.get(mk, False))
+            sem_rows.append({
                 "Equipo": r_item["Equipo"],
                 "Jugador": r_item["Jugador"],
-                "Mercado": lbl,
+                "Criterio": lbl,
                 "Esperado": r_item[exp_c],
                 "Min": r_item[min_c],
                 "Max": r_item[max_c],
                 "Real": r_item[real_c],
-                "Cumplido": "VERDE" if cumplido else "PENDIENTE",
+                "Estado": "VERDE" if ok else "—",
             })
-    df_aud = pd.DataFrame(audit_rows)
-
-    st.markdown("#### Precisión por criterio (m1ndy)")
-    crit_stats = (
-        df_aud.groupby("Mercado", as_index=False)
-        .agg(Total=("Cumplido", "count"), Verdes=("Cumplido", lambda s: int((s == "VERDE").sum())))
+    df_sem = pd.DataFrame(sem_rows)
+    styled_sem = df_sem.style.map(lambda v: green_css(v == "VERDE"), subset=["Estado"]).format(
+        {"Esperado": "{:.0f}", "Min": "{:.0f}", "Max": "{:.0f}", "Real": "{:.0f}"}, na_rep="—"
     )
-    crit_stats["Acierto %"] = (crit_stats["Verdes"] / crit_stats["Total"].clip(lower=1) * 100).round(0).astype(int)
-    for _, cs in crit_stats.iterrows():
-        st.progress(min(100, int(cs["Acierto %"])) / 100.0, text=f"{cs['Mercado']}: {cs['Acierto %']}% ({cs['Verdes']}/{cs['Total']})")
-
-    styled_aud = df_aud.style.map(
-        lambda v: green_only_css(v == "VERDE"),
-        subset=["Cumplido"],
-    ).format({"Esperado": "{:.0f}", "Min": "{:.0f}", "Max": "{:.0f}", "Real": "{:.0f}"}, na_rep="—")
     st.dataframe(
-        styled_aud,
+        styled_sem,
         use_container_width=True,
         hide_index=True,
         column_config={
@@ -531,64 +598,19 @@ with tab_audit:
         },
     )
 
-with tab_minds:
-    st.markdown("#### Diagnóstico colectivo m1ndy")
-    no_cumplidos = []
-    for idx, row in df_g.iterrows():
-        flags = met_lookup.get(idx, {})
-        for m_key, lbl, exp_c, min_c, max_c, real_c in [
-            ("pts", "Puntos", "Pts · Esperado", "Pts · Min", "Pts · Max", "Pts · Real"),
-            ("reb", "Rebotes", "Reb · Esperado", "Reb · Min", "Reb · Max", "Reb · Real"),
-            ("ast", "Asistencias", "Ast · Esperado", "Ast · Min", "Ast · Max", "Ast · Real"),
-        ]:
-            r_item = df_matrix.loc[idx]
-            if pd.notna(r_item[real_c]) and not flags.get(m_key, False):
-                diff = int(r_item[real_c]) - int(r_item[exp_c])
-                no_cumplidos.append((abs(diff), r_item["Equipo"], r_item["Jugador"], lbl, int(r_item[exp_c]), int(r_item[real_c]), diff))
-    no_cumplidos.sort(reverse=True)
-    if not no_cumplidos:
-        st.success("Sin desviaciones pendientes de ajuste en los registros evaluados.")
-    else:
-        for _, eq, jug, lbl, esp, real_v, diff in no_cumplidos[:8]:
-            causa = (
-                "Exceso de volumen o minutos sobre el promedio de 10 juegos."
-                if diff > 0
-                else "Caída de rotación, faltas o ritmo por debajo de lo esperado."
-            )
-            st.markdown(
-                f'<div class="mind-card"><b>{jug} ({eq}) · {lbl}</b> — Esperado: {esp} · Real: {real_v} ({diff:+d})<br>'
-                f'<span style="color:#475569;">m1ndy: {causa}</span></div>',
-                unsafe_allow_html=True,
-            )
-
-with tab_instab:
-    st.markdown("#### Jugadores con mayor dispersión (Amplitud Max–Min)")
-    inst_rows = []
-    for idx, row in df_g.iterrows():
-        p_min, _, p_max = np.percentile(store["pts"][idx], [10, 50, 90])
-        r_min, _, r_max = np.percentile(store["reb"][idx], [10, 50, 90])
-        a_min, _, a_max = np.percentile(store["ast"][idx], [10, 50, 90])
-        amp_pts = int(round(p_max - p_min))
-        amp_reb = int(round(r_max - r_min))
-        amp_ast = int(round(a_max - a_min))
-        score_inst = amp_pts + amp_reb * 2 + amp_ast * 2
-        inst_rows.append({
-            "Equipo": row["team_abbr_tmp"],
-            "Jugador": row["display_name"],
-            "Minutos": int(round(float(row["min_prev10"]))),
-            "Amplitud Pts": amp_pts,
-            "Amplitud Reb": amp_reb,
-            "Amplitud Ast": amp_ast,
-            "Índice m1ndy": score_inst,
-            "Perfil": "Alta volatilidad" if score_inst >= 24 else "Moderada",
-        })
-    df_inst = pd.DataFrame(inst_rows).sort_values("Índice m1ndy", ascending=False)
-    st.dataframe(
-        df_inst,
-        use_container_width=True,
-        hide_index=True,
-        column_config={
-            "Equipo": st.column_config.TextColumn("Equipo", pinned=True),
-            "Jugador": st.column_config.TextColumn("Jugador", pinned=True),
-        },
-    )
+with tab_conc:
+    st.markdown("#### Conclusiones del partido")
+    for eq in equipos:
+        abbr = team_abbr(eq)
+        sub_m = df_matrix[df_matrix["Equipo"] == abbr]
+        if sub_m.empty:
+            continue
+        top_p = sub_m.sort_values("Pts · Esperado", ascending=False).iloc[0]
+        low_p = sub_m.sort_values("Pts · Esperado", ascending=True).iloc[0]
+        pts_sum = int(sub_m["Pts · Esperado"].sum())
+        st.markdown(
+            f'<div class="note-card"><b>{team_full(eq)} ({abbr})</b> · Proyección colectiva: <b>{pts_sum} pts</b><br>'
+            f'Referente principal: <b>{top_p["Jugador"]}</b> ({int(top_p["Pts · Esperado"])} pts) · '
+            f'Menor carga proyectada: <b>{low_p["Jugador"]}</b> ({int(low_p["Pts · Esperado"])} pts).</div>',
+            unsafe_allow_html=True,
+        )
