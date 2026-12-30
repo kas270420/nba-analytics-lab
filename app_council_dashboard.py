@@ -18,7 +18,7 @@ OWNER = "kas270420"
 REPO = "nba-analytics-lab"
 BRANCH = "main"
 DB_PATH = "nba_lab.duckdb"
-TODAY_DATE = date.today()
+TODAY_DATE = date(2026, 12, 30)
 TODAY_STR = TODAY_DATE.isoformat()
 FUTURE_DAYS = 5
 MARKETS = ["pts", "reb", "ast", "pf", "tov", "fg3m", "fta", "fga", "fg3a"]
@@ -100,9 +100,7 @@ st.markdown("""
   }
   .topbar h1 { margin: 0; font-size: 1.2rem; font-weight: 800; letter-spacing: -0.02em; color: #FFFFFF; }
 
-  .gate-chip {
-    padding: 6px 13px; border-radius: 999px; font-size: 0.76rem; font-weight: 700;
-  }
+  .gate-chip { padding: 6px 13px; border-radius: 999px; font-size: 0.76rem; font-weight: 700; }
   .gate-ok { background: var(--ok-bg); color: var(--ok-fg); }
   .gate-hold { background: var(--bad-bg); color: var(--bad-fg); }
 
@@ -138,10 +136,7 @@ st.markdown("""
     letter-spacing: 0.05em; color: var(--muted);
   }
   .match-tile .stat-k { color: rgba(255, 255, 255, 0.85); }
-  .stat-v {
-    font-size: 1.4rem; font-weight: 800; margin-top: 3px;
-    font-variant-numeric: tabular-nums;
-  }
+  .stat-v { font-size: 1.4rem; font-weight: 800; margin-top: 3px; font-variant-numeric: tabular-nums; }
   .stat-s { font-size: 0.76rem; color: rgba(255, 255, 255, 0.88); margin-top: 2px; }
 
   div[data-baseweb="tab-list"] {
@@ -340,7 +335,10 @@ def top5_team_picks(df_g, store, target_abbr):
                 outcome, status_txt = "ok", f"Cumplió · {real_val}"
             else:
                 outcome, status_txt = "bad", f"No cumplió · {real_val}"
-            picks.append({"jugador": player, "linea": f"{line}+ {lbl}", "esperado": int(round(med)), "prob": prob, "outcome": outcome, "status_txt": status_txt})
+            picks.append({
+                "jugador": player, "linea": f"{line}+ {lbl}", "esperado": int(round(med)),
+                "prob": prob, "outcome": outcome, "status_txt": status_txt,
+            })
     return sorted(picks, key=lambda x: x["prob"], reverse=True)[:5]
 
 
@@ -375,6 +373,10 @@ def ring_svg(pct, label, detail):
     )
 
 
+def _on_date_change():
+    st.session_state["game_choice_idx"] = 0
+
+
 gate_status, _ = check_council_gate()
 with st.sidebar:
     injury_ok = st.checkbox("Cruce oficial + reportes confirmado", value=True)
@@ -395,6 +397,7 @@ con = duckdb.connect(DB_PATH, read_only=True)
 tables_now = set(con.execute("SHOW TABLES").df()["name"].tolist())
 if "player_priors_multi" not in tables_now:
     st.error(f"Falta `player_priors_multi`. Tablas: {sorted(tables_now)}")
+    con.close()
     st.stop()
 
 cat = load_name_catalog(con, tables_now)
@@ -408,44 +411,81 @@ date_options = sorted(set(db_dates + [TODAY_STR] + future_dates), reverse=True)
 default_date_idx = date_options.index(TODAY_STR) if TODAY_STR in date_options else 0
 
 games_all = con.execute("""
-    SELECT game_id, SUBSTR(CAST(game_date AS VARCHAR), 1, 10) AS game_date, LIST(DISTINCT team_id) AS teams
-    FROM player_priors_multi WHERE games_prev10 >= 3
-    GROUP BY game_id, game_date ORDER BY game_date DESC, game_id DESC LIMIT 240
+    SELECT
+        CAST(game_id AS VARCHAR) AS game_id,
+        SUBSTR(CAST(game_date AS VARCHAR), 1, 10) AS game_date,
+        LIST(DISTINCT CAST(team_id AS VARCHAR)) AS teams
+    FROM player_priors_multi
+    WHERE games_prev10 >= 3
+    GROUP BY game_id, game_date
+    ORDER BY game_date DESC, game_id DESC
+    LIMIT 400
 """).df()
 
 st.markdown('<div class="nav-shell">', unsafe_allow_html=True)
-c_date, c_sim, c_games = st.columns([1.25, 1.25, 5.0], gap="medium")
-selected_date = c_date.selectbox("Fecha", date_options, index=default_date_idx, key="sel_date")
-n_sim = c_sim.select_slider("Simulaciones", options=[1000, 3000, 5000], value=5000, key="sel_sim")
+c_date, c_sim, c_pick = st.columns([1.35, 1.25, 4.9], gap="medium")
+
+selected_date = c_date.selectbox(
+    "Fecha",
+    date_options,
+    index=default_date_idx,
+    key="sel_date",
+    on_change=_on_date_change,
+)
+n_sim = c_sim.select_slider(
+    "Simulaciones",
+    options=[1000, 3000, 5000],
+    value=5000,
+    key="sel_sim",
+)
 
 day_games = games_all[games_all["game_date"] == selected_date].reset_index(drop=True)
 game_labels = [f"{' @ '.join(team_abbr(t) for t in r['teams'])}" for _, r in day_games.iterrows()]
-game_pairs = [tuple(team_abbr(t) for t in r["teams"][:2]) for _, r in day_games.iterrows()]
+game_pairs = [
+    (team_abbr(r["teams"][0]), team_abbr(r["teams"][1]) if len(r["teams"]) > 1 else team_abbr(r["teams"][0]))
+    for _, r in day_games.iterrows()
+]
 
-menu_labels = game_labels + [SLATE_LABEL] if game_labels else [SLATE_LABEL]
-state_key = f"active_game_{selected_date}"
-if st.session_state.get(state_key) not in menu_labels:
-    st.session_state[state_key] = menu_labels[0]
+menu_options = game_labels + [SLATE_LABEL] if game_labels else [SLATE_LABEL]
+if "game_choice_idx" not in st.session_state or st.session_state["game_choice_idx"] >= len(menu_options):
+    st.session_state["game_choice_idx"] = 0
 
-sel_val = c_games.pills("Partidos del día", menu_labels, key=state_key)
+selected_menu = c_pick.radio(
+    "Partido o vista del día",
+    options=menu_options,
+    index=st.session_state["game_choice_idx"],
+    horizontal=True,
+    key=f"radio_games_{selected_date}",
+)
+st.session_state["game_choice_idx"] = menu_options.index(selected_menu)
 st.markdown('</div>', unsafe_allow_html=True)
 
 is_future_date = selected_date > TODAY_STR
-is_slate_view = (sel_val == SLATE_LABEL)
+is_slate_view = (selected_menu == SLATE_LABEL)
 
 if is_future_date:
-    st.info(f"No hay proyecciones disponibles para {selected_date}. Solo se proyectan partidos del día actual ({TODAY_STR}) o anteriores registrados en la base.")
+    st.info(f"No hay proyecciones disponibles para {selected_date}. Solo se proyectan partidos hasta {TODAY_STR}.")
     con.close()
     st.stop()
 
 if day_games.empty:
-    st.info(f"No hay partidos registrados en la base para {selected_date}.")
+    latest_db_date = db_dates[0] if db_dates else None
+    msg = f"No hay partidos cargados en `nba_lab.duckdb` para {selected_date}."
+    if latest_db_date:
+        msg += f" Última fecha disponible en la base: {latest_db_date}."
+    st.warning(msg)
     con.close()
     st.stop()
 
 if is_slate_view:
     day_df = con.execute(
-        "SELECT * FROM player_priors_multi WHERE SUBSTR(CAST(game_date AS VARCHAR), 1, 10) = ? AND games_prev10 >= 3 AND min_prev10 IS NOT NULL",
+        """
+        SELECT *
+        FROM player_priors_multi
+        WHERE SUBSTR(CAST(game_date AS VARCHAR), 1, 10) = ?
+          AND games_prev10 >= 3
+          AND min_prev10 IS NOT NULL
+        """,
         [selected_date],
     ).df()
     st.markdown(
@@ -481,13 +521,19 @@ if is_slate_view:
     con.close()
     st.stop()
 
-sel_idx = game_labels.index(sel_val) if sel_val in game_labels else 0
+sel_idx = game_labels.index(selected_menu)
 match_label = game_labels[sel_idx]
-away_abbr, home_abbr = (game_pairs[sel_idx][0], game_pairs[sel_idx][1]) if sel_idx < len(game_pairs) else ("", "")
+away_abbr, home_abbr = game_pairs[sel_idx]
 gid = str(day_games.loc[sel_idx, "game_id"])
 
 df_g = con.execute(
-    "SELECT * FROM player_priors_multi WHERE CAST(game_id AS VARCHAR) = ? AND games_prev10 >= 3 AND min_prev10 IS NOT NULL",
+    """
+    SELECT *
+    FROM player_priors_multi
+    WHERE CAST(game_id AS VARCHAR) = ?
+      AND games_prev10 >= 3
+      AND min_prev10 IS NOT NULL
+    """,
     [gid],
 ).df()
 if df_g.empty:
