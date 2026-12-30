@@ -88,13 +88,16 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
+
 def team_abbr(tid):
     s = str(tid).strip()
     return NBA_TEAM_NAMES[s][0] if s in NBA_TEAM_NAMES else s.upper()
 
+
 def team_full(tid):
     s = str(tid).strip()
     return NBA_TEAM_NAMES[s][1] if s in NBA_TEAM_NAMES else s
+
 
 @st.cache_data(ttl=300)
 def check_council_gate():
@@ -109,8 +112,10 @@ def check_council_gate():
             missing.append(p)
     return ("OK" if not missing else "HOLD"), missing
 
+
 def implied_prob_american(odds: float) -> float:
     return (-odds) / (-odds + 100.0) if odds < 0 else 100.0 / (odds + 100.0)
+
 
 def simulate_game(df_g: pd.DataFrame, n_sim: int = 3000, seed: int = 42):
     rng = np.random.default_rng(seed)
@@ -138,6 +143,7 @@ def simulate_game(df_g: pd.DataFrame, n_sim: int = 3000, seed: int = 42):
         store["fg3m"] = np.minimum(store["fg3m"], store["fg3a"])
     return store
 
+
 def top5_events_structured(df_g, store):
     likely_pool, unlikely_pool = [], []
     for idx, (_, row) in enumerate(df_g.iterrows()):
@@ -162,7 +168,6 @@ def top5_events_structured(df_g, store):
                 "desc": f"{player} ({eq}) · {piso_line:.0f}+ {lbl} (Piso cómodo)",
                 "tag": "Evento base esperado", "prob": p_piso,
             })
-
             hi_line = max(4.0, np.ceil(med * mult_hi))
             p_hi = float(np.mean(store[m][idx] >= hi_line))
             if p_hi <= 0.10:
@@ -171,7 +176,6 @@ def top5_events_structured(df_g, store):
                     "desc": f"{player} ({eq}) · {hi_line:.0f}+ {lbl} (Techo extremo)",
                     "tag": f"Cola alta · solo {p_hi*100:.1f}% de simulaciones", "prob": p_hi,
                 })
-
             lo_line = max(0.0, np.floor(med * mult_lo))
             p_lo = float(np.mean(store[m][idx] <= lo_line))
             if p_lo <= 0.10:
@@ -180,10 +184,11 @@ def top5_events_structured(df_g, store):
                     "desc": f"{player} ({eq}) · {lo_line:.0f} o menos {lbl} (Caída drástica)",
                     "tag": f"Cola baja · solo {p_lo*100:.1f}% de simulaciones", "prob": p_lo,
                 })
+    return (
+        sorted(likely_pool, key=lambda x: x["prob"], reverse=True)[:5],
+        sorted(unlikely_pool, key=lambda x: x["prob"])[:5],
+    )
 
-    top5_likely = sorted(likely_pool, key=lambda x: x["prob"], reverse=True)[:5]
-    top5_unlikely = sorted(unlikely_pool, key=lambda x: x["prob"])[:5]
-    return top5_likely, top5_unlikely
 
 def evaluar_semaforo(actual, p10, p50, p90, tol=2.0):
     if pd.isna(actual):
@@ -193,6 +198,7 @@ def evaluar_semaforo(actual, p10, p50, p90, tol=2.0):
     if min(abs(actual - p10), abs(actual - p90)) <= tol:
         return "🟠 Cerca"
     return "🔴 Falló"
+
 
 gate_status, missing_md = check_council_gate()
 with st.sidebar:
@@ -206,11 +212,27 @@ st.markdown(
     f'<span class="gate-pill {pill_cls}">GATE: {gate_status}</span></div>',
     unsafe_allow_html=True,
 )
-if gate_status != "OK" or not os.path.exists(DB_PATH):
+if gate_status != "OK":
+    st.error(f"Ejecución bloqueada (HOLD). Faltantes: {missing_md}")
+    st.stop()
+
+if not os.path.exists(DB_PATH):
+    st.error("Falta `nba_lab.duckdb` en el repositorio.")
     st.stop()
 
 con = duckdb.connect(DB_PATH, read_only=True)
-db_dates = con.execute("SELECT DISTINCT SUBSTR(CAST(game_date AS VARCHAR), 1, 10) AS d FROM player_priors_multi ORDER BY d DESC").df()["d"].tolist()
+tables_now = set(con.execute("SHOW TABLES").df()["name"].tolist())
+if "player_priors_multi" not in tables_now:
+    st.error(
+        "Falta la tabla `player_priors_multi` en `nba_lab.duckdb`. "
+        f"Tablas encontradas: {sorted(tables_now) or ['ninguna']}"
+    )
+    st.stop()
+
+db_dates = con.execute(
+    "SELECT DISTINCT SUBSTR(CAST(game_date AS VARCHAR), 1, 10) AS d FROM player_priors_multi ORDER BY d DESC"
+).df()["d"].tolist()
+
 games_all = con.execute("""
     SELECT game_id, SUBSTR(CAST(game_date AS VARCHAR), 1, 10) AS game_date, LIST(DISTINCT team_id) AS teams
     FROM player_priors_multi WHERE games_prev10 >= 3
@@ -228,14 +250,16 @@ if selected_date == TODAY_STR:
     hora_cst, v_abbr, l_abbr, sede = TODAY_SCHEDULE_CST[sel_sched]
     exact = games_all[games_all["teams"].apply(lambda ts: {v_abbr, l_abbr}.issubset({team_abbr(t) for t in ts}))].reset_index(drop=True)
     if not exact.empty:
-        gid = exact.loc[0, "game_id"]
+        gid_list = [str(exact.loc[0, "game_id"])]
         allowed_teams = {v_abbr, l_abbr}
         header_meta = f"{TODAY_STR} · {hora_cst} CST · {sede} · Duelo exacto {exact.loc[0, 'game_date']}"
     else:
         vg = games_all[games_all["teams"].apply(lambda ts: v_abbr in {team_abbr(t) for t in ts})]
         lg = games_all[games_all["teams"].apply(lambda ts: l_abbr in {team_abbr(t) for t in ts})]
-        gids = [g for g in [vg.iloc[0]["game_id"] if not vg.empty else None, lg.iloc[0]["game_id"] if not lg.empty else None] if g]
-        gid = "','".join(gids)
+        gid_list = [str(g) for g in [
+            vg.iloc[0]["game_id"] if not vg.empty else None,
+            lg.iloc[0]["game_id"] if not lg.empty else None,
+        ] if g is not None]
         allowed_teams = {v_abbr, l_abbr}
         header_meta = f"{TODAY_STR} · {hora_cst} CST · {sede} · Último registro de {v_abbr} y {l_abbr}"
     header_title = f"{v_abbr} @ {l_abbr}"
@@ -243,15 +267,26 @@ else:
     day_games = games_all[games_all["game_date"] == selected_date].reset_index(drop=True)
     labels = [f"{' @ '.join(team_abbr(t) for t in r['teams'])}" for _, r in day_games.iterrows()]
     sel_idx = m3.pills("Partidos de la fecha", range(len(labels)), format_func=lambda i: labels[i], default=0) or 0
-    gid = day_games.loc[sel_idx, "game_id"]
+    gid_list = [str(day_games.loc[sel_idx, "game_id"])]
     allowed_teams = {team_abbr(t) for t in day_games.loc[sel_idx, "teams"]}
     header_title = labels[sel_idx]
     header_meta = f"{selected_date} · Historial DuckDB"
 st.markdown('</div>', unsafe_allow_html=True)
 
-df_g = con.execute(f"SELECT * FROM player_priors_multi WHERE game_id IN ('{gid}') AND games_prev10 >= 3 AND min_prev10 IS NOT NULL").df()
+placeholders = ", ".join(["?"] * len(gid_list))
+df_g = con.execute(
+    f"SELECT * FROM player_priors_multi WHERE CAST(game_id AS VARCHAR) IN ({placeholders}) AND games_prev10 >= 3 AND min_prev10 IS NOT NULL",
+    gid_list,
+).df()
+
+if df_g.empty:
+    st.warning("No hay filas de jugadores para la selección actual.")
+    st.stop()
+
 df_g["team_abbr_tmp"] = df_g["team_id"].map(team_abbr)
-df_g = df_g[df_g["team_abbr_tmp"].isin(allowed_teams)].sort_values(["team_abbr_tmp", "game_date", "min_prev10"], ascending=[True, False, False])
+df_g = df_g[df_g["team_abbr_tmp"].isin(allowed_teams)].sort_values(
+    ["team_abbr_tmp", "game_date", "min_prev10"], ascending=[True, False, False]
+)
 df_g = df_g.drop_duplicates(subset=["team_abbr_tmp", "player_name"], keep="first").reset_index(drop=True)
 
 equipos = sorted(df_g["team_id"].unique().tolist(), key=team_abbr)
@@ -343,11 +378,15 @@ with tab_edge:
     c3.metric("Ventaja (Modelo - Implícita)", f"{(p_over-p_imp)*100:+.1f}%", "CANDIDATE" if (p_over-p_imp) >= 0.03 else "NO_BET")
 
 with tab_audit:
-    tables_now = set(con.execute("SHOW TABLES").df()["name"].tolist())
-    if not {"projection_snapshots", "top5_snapshots"}.issubset(tables_now):
-        st.info("Aún no hay tablas de registros en `nba_lab.duckdb`. Ejecuta el Paso 1 en Colab y sube la base actualizada.")
+    if os.path.exists("audits/scorecard_summary.csv"):
+        st.markdown("#### Resumen global de calibración (`audits/scorecard_summary.csv`)")
+        st.dataframe(pd.read_csv("audits/scorecard_summary.csv"), use_container_width=True, hide_index=True)
+
+    if not {"projection_snapshots", "base_player_logs_multi"}.issubset(tables_now):
+        st.info("Aún no existen `projection_snapshots` y `base_player_logs_multi` en `nba_lab.duckdb`.")
     else:
-        snaps = con.execute(f"""
+        snaps = con.execute(
+            f"""
             SELECT s.game_date, s.game_id, s.team_id, s.player_name, s.market,
                    s.p10, s.p50, s.p90,
                    CASE s.market
@@ -358,17 +397,20 @@ with tab_audit:
             LEFT JOIN base_player_logs_multi l
               ON CAST(l.game_id AS VARCHAR) = CAST(s.game_id AS VARCHAR)
              AND CAST(l.player_id AS VARCHAR) = CAST(s.player_id AS VARCHAR)
-            WHERE s.game_id IN ('{gid}')
-        """).df()
+            WHERE CAST(s.game_id AS VARCHAR) IN ({placeholders})
+            """,
+            gid_list,
+        ).df()
         if snaps.empty:
-            st.warning("Este partido aún no tiene registros guardados en `nba_lab.duckdb`.")
+            st.warning("Este partido aún no tiene registros en `projection_snapshots`.")
         else:
             snaps["Semáforo"] = [evaluar_semaforo(r["real_val"], r["p10"], r["p50"], r["p90"]) for _, r in snaps.iterrows()]
             st.dataframe(snaps, use_container_width=True, hide_index=True)
 
+    if "top5_snapshots" in tables_now:
         t5 = con.execute(
-            "SELECT bucket, rank_pos, description, ROUND(prob_mc*100,1) AS prob_pct, actual_hit FROM top5_snapshots WHERE game_id = ? ORDER BY bucket, rank_pos",
-            [str(gid).split("'")[0]],
+            f"SELECT bucket, rank_pos, description, ROUND(prob_mc*100,1) AS prob_pct, actual_hit FROM top5_snapshots WHERE CAST(game_id AS VARCHAR) IN ({placeholders}) ORDER BY bucket, rank_pos",
+            gid_list,
         ).df()
         if not t5.empty:
             st.markdown("#### Auditoría Top 5 Probables / Improbables")
