@@ -10,19 +10,43 @@ if not os.path.exists(DB_PATH):
     raise SystemExit("Falta nba_lab.duckdb en el repositorio.")
 
 con = duckdb.connect(DB_PATH)
+os.makedirs("audits", exist_ok=True)
 
+# Bloque para poblar nombres reales desde la fuente remota (si expone catálogo de jugadores)
+names_df = pd.DataFrame(columns=["player_id", "player_name"])
 try:
     con.execute(f"ATTACH '{REMOTE_DB}' AS nba_rem (READ_ONLY);")
+    rem_tables = set(
+        con.execute("SELECT table_name FROM information_schema.tables WHERE table_catalog = 'nba_rem'")
+        .df()["table_name"]
+        .str.lower()
+        .tolist()
+    )
+    if "players" in rem_tables:
+        p_cols = set(con.execute("DESCRIBE nba_rem.players").df()["column_name"].str.lower().tolist())
+        id_col = "player_id" if "player_id" in p_cols else ("id" if "id" in p_cols else None)
+        name_col = (
+            "full_name" if "full_name" in p_cols
+            else ("player_name" if "player_name" in p_cols else ("name" if "name" in p_cols else None))
+        )
+        if id_col and name_col:
+            names_df = con.execute(
+                f"SELECT DISTINCT CAST({id_col} AS VARCHAR) AS player_id, CAST({name_col} AS VARCHAR) AS player_name "
+                f"FROM nba_rem.players WHERE {name_col} IS NOT NULL"
+            ).df()
+
     cols_remote = set(
         con.execute("DESCRIBE nba_rem.player_game_logs").df()["column_name"].str.lower().tolist()
     )
     active_m = [m for m in MARKETS if m in cols_remote]
+    name_select = "CAST(player_name AS VARCHAR) AS player_name," if "player_name" in cols_remote else ""
     df_logs = con.execute(f"""
         SELECT
             season,
             CAST(game_id AS VARCHAR) AS game_id,
             CAST(game_date AS DATE) AS game_date,
             CAST(player_id AS VARCHAR) AS player_id,
+            {name_select}
             CAST(team_id AS VARCHAR) AS team_id,
             CAST(opp_team_id AS VARCHAR) AS opp_team_id,
             home, win,
@@ -37,55 +61,44 @@ try:
           AND min IS NOT NULL
     """).df()
     con.execute("DETACH nba_rem;")
+
+    if not names_df.empty:
+        names_df.to_csv("audits/player_names.csv", index=False)
+        con.register("df_names", names_df)
+        con.execute("CREATE OR REPLACE TABLE player_dim AS SELECT * FROM df_names")
+
     if not df_logs.empty:
+        if not names_df.empty and "player_name" not in df_logs.columns:
+            df_logs = df_logs.merge(names_df, on="player_id", how="left")
         con.register("df_logs", df_logs)
         con.execute("CREATE OR REPLACE TABLE base_player_logs_multi AS SELECT * FROM df_logs")
         print(f"Logs actualizados: {len(df_logs)} filas.")
-    else:
-        print("Aviso: fuente remota devolvió 0 filas; se conservan logs locales.")
 except Exception as exc:
     try:
         con.execute("DETACH nba_rem;")
     except Exception:
         pass
-    print(f"Aviso: no se pudo refrescar fuente remota ({exc}). Se audita con los logs locales.")
+    print(f"Aviso fuente remota: {exc}")
 
 tables = set(con.execute("SHOW TABLES").df()["name"].tolist())
 
-if "top5_snapshots" in tables and "base_player_logs_multi" in tables:
-    t5 = con.execute("SELECT * FROM top5_snapshots").df()
-    logs = con.execute("SELECT * FROM base_player_logs_multi").df()
-    if not t5.empty and not logs.empty:
-        logs["game_id"] = logs["game_id"].astype(str)
-        hits = []
-        for _, r in t5.iterrows():
-            sub = logs[logs["game_id"] == str(r["game_id"])]
-            m = str(r["market"]).lower()
-            if sub.empty or m not in sub.columns or "player_name" not in sub.columns:
-                hits.append(None)
-                continue
-            p_sub = sub[sub["player_name"].astype(str).str.lower() == str(r["player_name"]).lower()]
-            if p_sub.empty:
-                hits.append(None)
-                continue
-            val = float(p_sub[m].iloc[0])
-            cmp_op, thr = r["comparator"], float(r["threshold"])
-            if cmp_op == ">=":
-                hits.append(1 if val >= thr else 0)
-            elif cmp_op == "<=":
-                hits.append(1 if val <= thr else 0)
-            else:
-                hits.append(None)
-        t5["actual_hit"] = hits
-        con.register("t5_upd", t5)
-        con.execute("CREATE OR REPLACE TABLE top5_snapshots AS SELECT * FROM t5_upd")
+# Sincronizar player_name en tablas existentes si hay catálogo disponible
+if "player_dim" in tables:
+    pdim = con.execute("SELECT DISTINCT CAST(player_id AS VARCHAR) AS player_id, player_name FROM player_dim").df()
+    pdim.to_csv("audits/player_names.csv", index=False)
+    if "player_priors_multi" in tables:
+        con.execute("""
+            CREATE OR REPLACE TABLE player_priors_multi AS
+            SELECT p.*, COALESCE(d.player_name, p.player_name) AS player_name_resolved
+            FROM player_priors_multi p
+            LEFT JOIN player_dim d ON CAST(p.player_id AS VARCHAR) = CAST(d.player_id AS VARCHAR)
+        """)
 
-os.makedirs("audits", exist_ok=True)
 if {"projection_snapshots", "base_player_logs_multi"}.issubset(tables):
     scorecard = con.execute("""
         WITH joined AS (
             SELECT
-                s.run_id, s.game_date, s.game_id, s.team_id, s.player_name, s.market,
+                s.run_id, s.game_date, s.game_id, s.team_id, s.player_id, s.player_name, s.market,
                 s.p10, s.p50, s.p90,
                 CASE s.market
                     WHEN 'pts' THEN l.pts WHEN 'reb' THEN l.reb WHEN 'ast' THEN l.ast
@@ -101,26 +114,22 @@ if {"projection_snapshots", "base_player_logs_multi"}.issubset(tables):
             ABS(actual_val - p50) AS abs_error,
             CASE
                 WHEN actual_val IS NULL THEN 'PENDIENTE'
-                WHEN actual_val BETWEEN p10 AND p90 THEN 'VERDE'
-                WHEN LEAST(ABS(actual_val - p10), ABS(actual_val - p90)) <= 2.0 THEN 'NARANJA'
-                ELSE 'ROJO'
-            END AS semaforo
+                WHEN actual_val BETWEEN p10 AND p90 THEN 'CUMPLIDO'
+                ELSE 'NO_CUMPLIDO'
+            END AS estado_m1ndy
         FROM joined
     """).df()
 
-    eval_df = scorecard[scorecard["semaforo"] != "PENDIENTE"]
+    eval_df = scorecard[scorecard["estado_m1ndy"] != "PENDIENTE"]
     if not eval_df.empty:
         summary = eval_df.groupby("market", as_index=False).agg(
             evaluados=("actual_val", "count"),
-            pct_verde=("semaforo", lambda s: round((s == "VERDE").mean() * 100, 1)),
-            pct_naranja=("semaforo", lambda s: round((s == "NARANJA").mean() * 100, 1)),
-            pct_rojo=("semaforo", lambda s: round((s == "ROJO").mean() * 100, 1)),
-            sesgo_p50=("error_p50", "mean"),
-            mae=("abs_error", "mean"),
+            cumplidos=("estado_m1ndy", lambda s: int((s == "CUMPLIDO").sum())),
+            pct_cumplido=("estado_m1ndy", lambda s: int(round((s == "CUMPLIDO").mean() * 100))),
+            sesgo=("error_p50", lambda s: int(round(s.mean()))),
+            mae=("abs_error", lambda s: int(round(s.mean()))),
         )
         summary.to_csv("audits/scorecard_summary.csv", index=False)
-    misses = scorecard[scorecard["semaforo"] == "ROJO"].sort_values("abs_error", ascending=False).head(50)
-    misses.to_csv("audits/misses_log.csv", index=False)
 
 con.close()
-print("Sincronización y auditoría completadas.")
+print("Sincronización y auditoría m1ndy completadas.")
