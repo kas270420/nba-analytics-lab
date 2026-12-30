@@ -1,0 +1,38 @@
+name: NBA Audit Sync
+
+on:
+  schedule:
+    - cron: "0 8 * * *"    # ~2:00 AM CST (cierre de partidos nocturnos)
+    - cron: "0 16 * * *"   # ~10:00 AM CST (repaso / correcciones)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-and-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install duckdb pandas numpy
+
+      - name: Sync actual box scores & evaluate audit tables
+        run: python scripts/sync_and_audit.py
+
+      - name: Commit updated DB and audit CSVs
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add nba_lab.duckdb audits/ || true
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: auto-sync NBA box scores and audit scorecard"
+            git push
+          fi
