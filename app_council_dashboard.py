@@ -1,4 +1,5 @@
 import os
+from io import StringIO
 import requests
 import duckdb
 import numpy as np
@@ -6,8 +7,8 @@ import pandas as pd
 import streamlit as st
 
 st.set_page_config(
-    page_title="NBA Lab · Broadcast",
-    page_icon="",
+    page_title="NBA Lab · Proyecciones",
+    page_icon="🏀",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
@@ -16,9 +17,9 @@ OWNER = "kas270420"
 REPO = "nba-analytics-lab"
 BRANCH = "main"
 DB_PATH = "nba_lab.duckdb"
-TODAY_STR = "2026-12-29"
+TODAY_STR = "2026-12-30"
 MARKETS = ["pts", "reb", "ast", "pf", "tov", "fg3m", "fta", "fga", "fg3a"]
-SLATE_SENTINEL = "__SLATE_SUMMARY__"
+SLATE_LABEL = "Resumen de la jornada"
 
 NBA_TEAM_NAMES = {
     "1610612737": ("ATL", "Atlanta Hawks"), "1610612738": ("BOS", "Boston Celtics"),
@@ -38,18 +39,6 @@ NBA_TEAM_NAMES = {
     "1610612762": ("UTA", "Utah Jazz"), "1610612764": ("WAS", "Washington Wizards"),
 }
 
-TODAY_SCHEDULE_CST = [
-    ("6:00 PM", "CHI", "ATL", "State Farm Arena"),
-    ("6:00 PM", "LAC", "IND", "Bankers Life Fieldhouse"),
-    ("6:00 PM", "ORL", "CHA", "Spectrum Center"),
-    ("7:00 PM", "SAS", "MEM", "FedExForum"),
-    ("7:00 PM", "MIL", "OKC", "Paycom Center"),
-    ("7:00 PM", "MIA", "DAL", "American Airlines Center"),
-    ("9:00 PM", "PHI", "SAC", "Golden 1 Center"),
-    ("9:00 PM", "BKN", "POR", "Moda Center"),
-    ("9:30 PM", "HOU", "LAL", "Crypto.com Arena"),
-]
-
 COUNCIL_FILES = [
     "council/COUNCIL_CHARTER.md",
     "council/COUNCIL_INSTRUCTIONS.md",
@@ -57,35 +46,221 @@ COUNCIL_FILES = [
     "council/NBA_X_REPORTERS.md",
 ]
 
+# Sistema de diseño unificado (responsivo, accesible WCAG AA, consistente)
 st.markdown("""
 <style>
   @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
-  html, body, [class*="css"] { font-family: 'Inter', sans-serif; }
-  .stApp { background: #f4f6fa; }
-  .block-container { padding-top: 0.85rem; padding-bottom: 2rem; max-width: 100%; padding-left: 1.5rem; padding-right: 1.5rem; }
-  .pro-header {
-    background: linear-gradient(135deg, #0b1f3a 0%, #1d4ed8 100%);
-    color: #fff; padding: 14px 20px; border-radius: 14px;
-    display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;
+
+  :root {
+    --bg: #f1f5f9;
+    --surface: #ffffff;
+    --surface-alt: #f8fafc;
+    --border: #cbd5e1;
+    --text: #0f172a;
+    --muted: #475569;
+    --accent: #1d4ed8;
+    --accent-dark: #0b1f3a;
+    --success-bg: #dcfce7;
+    --success-text: #14532d;
+    --success-bar: #15803d;
+    --danger-bg: #fee2e2;
+    --danger-text: #7f1d1d;
+    --radius: 14px;
+    --shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
   }
-  .gate-pill { padding: 5px 13px; border-radius: 999px; font-size: 0.76rem; font-weight: 700; }
-  .gate-ok { background: #dcfce7; color: #14532d; }
-  .gate-hold { background: #fee2e2; color: #7f1d1d; }
-  .menu-bar, .hero-strip, .kpi-box, .note-card, .ring-card { background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; }
-  .menu-bar { padding: 10px 14px; margin-bottom: 12px; }
-  .hero-strip { padding: 14px 18px; margin-bottom: 12px; }
-  .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
-  .kpi-box { padding: 11px 14px; }
-  .kpi-lbl { font-size: 0.7rem; text-transform: uppercase; color: #64748b; font-weight: 700; }
-  .kpi-val { font-size: 1.35rem; font-weight: 800; color: #0f172a; font-variant-numeric: tabular-nums; }
-  .pick-card { background: #fff; border: 1px solid #e2e8f0; border-left: 4px solid #16a34a; border-radius: 12px; padding: 11px 14px; margin-bottom: 9px; }
-  .pick-top { display: flex; justify-content: space-between; font-weight: 700; color: #0f172a; }
-  .note-card { padding: 13px 16px; margin-bottom: 10px; border-left: 4px solid #1d4ed8; }
-  .ring-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
-  .ring-card { padding: 14px; text-align: center; }
-  .ring-title { font-size: 0.85rem; font-weight: 700; color: #0f172a; margin-top: 6px; }
-  .ring-sub { font-size: 0.75rem; color: #64748b; }
-  div[data-testid="stDataFrame"] { font-variant-numeric: tabular-nums; }
+
+  html, body, [class*="css"] {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    color: var(--text);
+  }
+  .stApp { background: var(--bg); }
+  .block-container {
+    padding: 1rem 1.5rem 2.5rem 1.5rem;
+    max-width: 100%;
+  }
+
+  /* Foco accesible para navegación por teclado */
+  button:focus-visible, select:focus-visible, [role="tab"]:focus-visible {
+    outline: 3px solid var(--accent) !important;
+    outline-offset: 2px !important;
+  }
+
+  .app-header {
+    background: linear-gradient(135deg, var(--accent-dark) 0%, var(--accent) 100%);
+    color: #ffffff;
+    padding: 16px 20px;
+    border-radius: var(--radius);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 12px;
+    box-shadow: var(--shadow);
+  }
+  .app-header h1 {
+    font-size: 1.2rem;
+    font-weight: 800;
+    margin: 0;
+    letter-spacing: -0.01em;
+  }
+  .app-header p {
+    font-size: 0.85rem;
+    margin: 2px 0 0 0;
+    color: #dbeafe;
+  }
+  .status-badge {
+    padding: 6px 14px;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+  }
+  .status-ok { background: var(--success-bg); color: var(--success-text); }
+  .status-hold { background: var(--danger-bg); color: var(--danger-text); }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px 18px;
+    margin-bottom: 12px;
+    box-shadow: var(--shadow);
+  }
+
+  .hero-title {
+    font-size: 1.45rem;
+    font-weight: 800;
+    margin: 0;
+    color: var(--text);
+  }
+  .hero-sub {
+    font-size: 0.88rem;
+    color: var(--muted);
+    margin-top: 3px;
+  }
+
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .kpi-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px 15px;
+    box-shadow: var(--shadow);
+  }
+  .kpi-label {
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+  }
+  .kpi-value {
+    font-size: 1.45rem;
+    font-weight: 800;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+    margin-top: 2px;
+  }
+
+  .pick-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 5px solid var(--success-bar);
+    border-radius: 12px;
+    padding: 12px 15px;
+    margin-bottom: 10px;
+    box-shadow: var(--shadow);
+  }
+  .pick-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.95rem;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .pick-pct {
+    background: var(--success-bg);
+    color: var(--success-text);
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 0.82rem;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+  }
+  .pick-meta {
+    font-size: 0.82rem;
+    color: var(--muted);
+    margin-top: 4px;
+  }
+
+  .ring-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .ring-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px;
+    text-align: center;
+    box-shadow: var(--shadow);
+  }
+  .ring-title { font-size: 0.9rem; font-weight: 700; color: var(--text); margin-top: 6px; }
+  .ring-sub { font-size: 0.78rem; color: var(--muted); margin-top: 2px; }
+
+  .note-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 5px solid var(--accent);
+    border-radius: 12px;
+    padding: 14px 16px;
+    margin-bottom: 10px;
+    font-size: 0.92rem;
+    line-height: 1.5;
+    box-shadow: var(--shadow);
+  }
+
+  /* Consistencia en pestañas */
+  div[data-baseweb="tab-list"] {
+    gap: 6px;
+    border-bottom: 1px solid var(--border);
+  }
+  button[data-baseweb="tab"] {
+    font-weight: 600;
+    font-size: 0.9rem;
+    color: var(--muted);
+    padding: 8px 14px;
+  }
+  button[data-baseweb="tab"][aria-selected="true"] {
+    color: var(--accent);
+    font-weight: 700;
+  }
+
+  div[data-testid="stDataFrame"] {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Adaptación móvil y tableta */
+  @media (max-width: 1024px) {
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .block-container { padding: 0.75rem 1rem 2rem 1rem; }
+  }
+  @media (max-width: 640px) {
+    .kpi-grid { grid-template-columns: 1fr 1fr; gap: 8px; }
+    .hero-title { font-size: 1.2rem; }
+    .kpi-value { font-size: 1.2rem; }
+    .app-header { padding: 12px 14px; }
+  }
 </style>
 """, unsafe_allow_html=True)
 
@@ -101,13 +276,12 @@ def team_full(tid):
 
 
 @st.cache_data(ttl=3600)
-def fetch_remote_player_names():
+def fetch_remote_names():
     names = {}
     url = f"https://raw.githubusercontent.com/{OWNER}/{REPO}/{BRANCH}/audits/player_names.csv"
     try:
         r = requests.get(url, timeout=8)
         if r.status_code == 200 and r.text.strip():
-            from io import StringIO
             df_r = pd.read_csv(StringIO(r.text))
             for _, row in df_r.iterrows():
                 pid = str(row.get("player_id", "")).strip()
@@ -127,7 +301,7 @@ def fetch_remote_player_names():
 
 
 def load_name_catalog(con, tables_now):
-    cat = fetch_remote_player_names()
+    cat = dict(fetch_remote_names())
     if os.path.exists("audits/player_names.csv"):
         df_c = pd.read_csv("audits/player_names.csv")
         for _, r in df_c.iterrows():
@@ -152,7 +326,7 @@ def resolve_name(pid, raw_name, cat):
     sraw = str(raw_name).strip() if pd.notna(raw_name) else ""
     if sraw and not sraw.startswith("Jugador ") and not sraw.startswith("ID "):
         return sraw
-    return f"Jugador #{spid}"
+    return f"ID {spid}"
 
 
 def r_int(val):
@@ -245,10 +419,10 @@ def ring_svg(pct, label, detail):
     r = 30
     circ = 2 * np.pi * r
     dash = circ * (pct / 100.0)
-    color = "#16a34a" if pct >= 65 else ("#2563eb" if pct >= 45 else "#64748b")
+    color = "#15803d" if pct >= 65 else ("#1d4ed8" if pct >= 45 else "#475569")
     return (
-        f'<div class="ring-card">'
-        f'<svg width="76" height="76" viewBox="0 0 76 76">'
+        f'<div class="ring-card" role="img" aria-label="{label}: {pct} por ciento de acierto, {detail}">'
+        f'<svg width="76" height="76" viewBox="0 0 76 76" aria-hidden="true">'
         f'<circle cx="38" cy="38" r="{r}" fill="none" stroke="#e2e8f0" stroke-width="7"/>'
         f'<circle cx="38" cy="38" r="{r}" fill="none" stroke="{color}" stroke-width="7" '
         f'stroke-dasharray="{dash:.1f} {circ:.1f}" stroke-linecap="round" transform="rotate(-90 38 38)"/>'
@@ -260,25 +434,30 @@ def ring_svg(pct, label, detail):
     )
 
 
+# Cabecera principal
 gate_status, missing_md = check_council_gate()
 with st.sidebar:
-    injury_ok = st.checkbox("Cruce oficial + X confirmado", value=True)
+    injury_ok = st.checkbox("Cruce oficial + reportes confirmado", value=True)
 if gate_status == "OK" and not injury_ok:
     gate_status = "HOLD"
 
-pill_cls = "gate-ok" if gate_status == "OK" else "gate-hold"
+badge_cls = "status-ok" if gate_status == "OK" else "status-hold"
 st.markdown(
-    f'<div class="pro-header"><div><b>NBA Lab</b> · Proyecciones y Auditoría</div>'
-    f'<span class="gate-pill {pill_cls}">GATE: {gate_status}</span></div>',
+    f'<header class="app-header" role="banner">'
+    f'<div><h1>NBA Lab · Panel de Proyecciones</h1>'
+    f'<p>Vista adaptable · Contraste accesible · Auditoría sin decimales</p></div>'
+    f'<span class="status-badge {badge_cls}" role="status">ESTADO: {gate_status}</span>'
+    f'</header>',
     unsafe_allow_html=True,
 )
 if gate_status != "OK" or not os.path.exists(DB_PATH):
+    st.error("Falta validación de estado o el archivo `nba_lab.duckdb`.")
     st.stop()
 
 con = duckdb.connect(DB_PATH, read_only=True)
 tables_now = set(con.execute("SHOW TABLES").df()["name"].tolist())
 if "player_priors_multi" not in tables_now:
-    st.error(f"Falta `player_priors_multi`. Tablas: {sorted(tables_now)}")
+    st.error(f"Falta `player_priors_multi`. Tablas encontradas: {sorted(tables_now)}")
     st.stop()
 
 cat = load_name_catalog(con, tables_now)
@@ -286,55 +465,29 @@ cat = load_name_catalog(con, tables_now)
 db_dates = con.execute(
     "SELECT DISTINCT SUBSTR(CAST(game_date AS VARCHAR), 1, 10) AS d FROM player_priors_multi ORDER BY d DESC"
 ).df()["d"].tolist()
+
 games_all = con.execute("""
     SELECT game_id, SUBSTR(CAST(game_date AS VARCHAR), 1, 10) AS game_date, LIST(DISTINCT team_id) AS teams
-    FROM player_priors_multi WHERE games_prev10 >= 3
-    GROUP BY game_id, game_date ORDER BY game_date DESC, game_id DESC LIMIT 180
+    FROM player_priors_multi
+    WHERE games_prev10 >= 3
+    GROUP BY game_id, game_date
+    ORDER BY game_date DESC, game_id DESC
+    LIMIT 180
 """).df()
 
-st.markdown('<div class="menu-bar">', unsafe_allow_html=True)
-m1, m2, m3 = st.columns([1.3, 1.3, 4.9], gap="medium")
-selected_date = m1.selectbox("Fecha", [TODAY_STR] + [d for d in db_dates if d != TODAY_STR], index=0)
-n_sim = m2.select_slider("Simulaciones", options=[1000, 3000, 5000], value=5000)
+# Barra de navegación unificada
+st.markdown('<div class="menu-bar card">', unsafe_allow_html=True)
+c_date, c_sim, c_games = st.columns([1.3, 1.3, 4.9], gap="medium")
+selected_date = c_date.selectbox("Fecha", db_dates, index=0 if db_dates else 0)
+n_sim = c_sim.select_slider("Simulaciones", options=[1000, 3000, 5000], value=5000)
 
-if selected_date == TODAY_STR:
-    menu_items = [(f"{h} · {v} @ {l}", i) for i, (h, v, l, _) in enumerate(TODAY_SCHEDULE_CST)]
-    menu_items.append(("Resumen de la jornada", SLATE_SENTINEL))
-    sel_val = m3.pills("Partidos del día", [k for k, _ in menu_items], default=menu_items[0][0])
-    is_slate_view = (sel_val == "Resumen de la jornada")
-    if not is_slate_view:
-        sel_idx = dict(menu_items)[sel_val]
-        hora_cst, v_abbr, l_abbr, sede = TODAY_SCHEDULE_CST[sel_idx]
-        exact = games_all[games_all["teams"].apply(lambda ts: {v_abbr, l_abbr}.issubset({team_abbr(t) for t in ts}))].reset_index(drop=True)
-        if not exact.empty:
-            gid_list = [str(exact.loc[0, "game_id"])]
-            header_meta = f"{TODAY_STR} · {hora_cst} CST · {sede} · Duelo exacto {exact.loc[0, 'game_date']}"
-        else:
-            vg = games_all[games_all["teams"].apply(lambda ts: v_abbr in {team_abbr(t) for t in ts})]
-            lg = games_all[games_all["teams"].apply(lambda ts: l_abbr in {team_abbr(t) for t in ts})]
-            gid_list = [str(g) for g in [
-                vg.iloc[0]["game_id"] if not vg.empty else None,
-                lg.iloc[0]["game_id"] if not lg.empty else None,
-            ] if g is not None]
-            header_meta = f"{TODAY_STR} · {hora_cst} CST · {sede} · Último registro de {v_abbr} y {l_abbr}"
-        allowed_teams = {v_abbr, l_abbr}
-        home_abbr, away_abbr = l_abbr, v_abbr
-        header_title = f"{v_abbr} @ {l_abbr}"
-else:
-    day_games = games_all[games_all["game_date"] == selected_date].reset_index(drop=True)
-    labels = [f"{' @ '.join(team_abbr(t) for t in r['teams'])}" for _, r in day_games.iterrows()] + ["Resumen de la jornada"]
-    sel_val = m3.pills("Partidos de la fecha", labels, default=labels[0] if labels else None)
-    is_slate_view = (sel_val == "Resumen de la jornada")
-    if not is_slate_view and not day_games.empty:
-        sel_idx = labels.index(sel_val)
-        gid_list = [str(day_games.loc[sel_idx, "game_id"])]
-        eq_list = [team_abbr(t) for t in day_games.loc[sel_idx, "teams"]]
-        away_abbr = eq_list[0] if eq_list else ""
-        home_abbr = eq_list[1] if len(eq_list) > 1 else away_abbr
-        allowed_teams = set(eq_list)
-        header_title = labels[sel_idx]
-        header_meta = f"{selected_date} · Historial"
+day_games = games_all[games_all["game_date"] == selected_date].reset_index(drop=True)
+labels = [f"{' @ '.join(team_abbr(t) for t in r['teams'])}" for _, r in day_games.iterrows()]
+labels.append(SLATE_LABEL)
+sel_val = c_games.pills("Partidos del día", labels, default=labels[0])
 st.markdown('</div>', unsafe_allow_html=True)
+
+is_slate_view = (sel_val == SLATE_LABEL)
 
 # Vista exclusiva: Resumen de la jornada
 if is_slate_view:
@@ -342,9 +495,15 @@ if is_slate_view:
         "SELECT * FROM player_priors_multi WHERE SUBSTR(CAST(game_date AS VARCHAR), 1, 10) = ? AND games_prev10 >= 3 AND min_prev10 IS NOT NULL",
         [selected_date],
     ).df()
-    st.markdown(f'<div class="hero-strip"><h2 style="margin:0;">Resumen de la jornada</h2><div style="color:#64748b;">{selected_date} · Acumulado de todos los partidos</div></div>', unsafe_allow_html=True)
+    st.markdown(
+        f'<section class="card" aria-label="Resumen de la jornada">'
+        f'<h2 class="hero-title">{SLATE_LABEL}</h2>'
+        f'<div class="hero-sub">{selected_date} · Acumulado de todos los partidos registrados</div>'
+        f'</section>',
+        unsafe_allow_html=True,
+    )
     if day_df.empty:
-        st.info("No hay registros cerrados en esta fecha para calcular el acumulado.")
+        st.info("No hay registros disponibles para esta fecha.")
         st.stop()
 
     day_df["eq"] = day_df["team_id"].map(team_abbr)
@@ -359,8 +518,7 @@ if is_slate_view:
                     ok_s = day_df.loc[valid, mk] <= esp.loc[valid]
                 else:
                     ok_s = (day_df.loc[valid, mk] - esp.loc[valid]).abs() <= np.maximum(2.0, esp.loc[valid] * 0.25)
-                pct = float(ok_s.mean() * 100)
-                rings_html.append(ring_svg(pct, lbl, f"{int(ok_s.sum())}/{int(valid.sum())} jugadores"))
+                rings_html.append(ring_svg(float(ok_s.mean() * 100), lbl, f"{int(ok_s.sum())}/{int(valid.sum())} jugadores"))
     st.markdown(f'<div class="ring-grid">{"".join(rings_html)}</div>', unsafe_allow_html=True)
 
     team_sum = day_df.groupby("eq", as_index=False).agg(
@@ -374,6 +532,15 @@ if is_slate_view:
     st.stop()
 
 # Vista de partido individual
+sel_idx = labels.index(sel_val) if sel_val in labels else 0
+gid_list = [str(day_games.loc[sel_idx, "game_id"])]
+eq_list = [team_abbr(t) for t in day_games.loc[sel_idx, "teams"]]
+away_abbr = eq_list[0] if eq_list else ""
+home_abbr = eq_list[1] if len(eq_list) > 1 else away_abbr
+allowed_teams = set(eq_list)
+header_title = labels[sel_idx]
+header_meta = f"{selected_date} · Registro del partido"
+
 placeholders = ", ".join(["?"] * len(gid_list))
 df_g = con.execute(
     f"SELECT * FROM player_priors_multi WHERE CAST(game_id AS VARCHAR) IN ({placeholders}) AND games_prev10 >= 3 AND min_prev10 IS NOT NULL",
@@ -392,6 +559,10 @@ raw_col = "player_name_resolved" if "player_name_resolved" in df_g.columns else 
 raw_vals = df_g[raw_col].tolist() if raw_col else [""] * len(df_g)
 df_g["display_name"] = [resolve_name(p, n, cat) for p, n in zip(df_g["player_id"], raw_vals)]
 
+sin_nombre = int(df_g["display_name"].str.startswith("ID ").sum())
+if sin_nombre > 0:
+    st.warning(f"Hay {sin_nombre} jugador(es) sin nombre en `audits/player_names.csv`. Ejecuta el Paso 1 en Colab y súbelo al repositorio.")
+
 equipos = sorted(df_g["team_id"].unique().tolist(), key=team_abbr)
 store = simulate_game(df_g, n_sim=n_sim)
 
@@ -399,19 +570,23 @@ tot_pts_sim = store["pts"].sum(axis=0)
 tot_min, tot_exp, tot_max = np.percentile(tot_pts_sim, [10, 50, 90])
 
 st.markdown(
-    f'<div class="hero-strip"><h2 style="margin:0;">{header_title}</h2><div style="color:#64748b;">{header_meta}</div></div>',
+    f'<section class="card" aria-label="Encabezado del partido">'
+    f'<h2 class="hero-title">{header_title}</h2>'
+    f'<div class="hero-sub">{header_meta}</div>'
+    f'</section>',
     unsafe_allow_html=True,
 )
 st.markdown(
-    f'<div class="kpi-grid">'
-    f'<div class="kpi-box"><div class="kpi-lbl">Puntos Esperados</div><div class="kpi-val">{int(round(tot_exp))}</div></div>'
-    f'<div class="kpi-box"><div class="kpi-lbl">Rango Min–Max</div><div class="kpi-val">{int(round(tot_min))}–{int(round(tot_max))}</div></div>'
-    f'<div class="kpi-box"><div class="kpi-lbl">Local</div><div class="kpi-val">{home_abbr}</div></div>'
-    f'<div class="kpi-box"><div class="kpi-lbl">Visitante</div><div class="kpi-val">{away_abbr}</div></div>'
+    f'<div class="kpi-grid" role="region" aria-label="Indicadores clave del partido">'
+    f'<div class="kpi-card"><div class="kpi-label">Puntos Esperados</div><div class="kpi-value">{int(round(tot_exp))}</div></div>'
+    f'<div class="kpi-card"><div class="kpi-label">Rango Min–Max</div><div class="kpi-value">{int(round(tot_min))}–{int(round(tot_max))}</div></div>'
+    f'<div class="kpi-card"><div class="kpi-label">Local</div><div class="kpi-value">{home_abbr}</div></div>'
+    f'<div class="kpi-card"><div class="kpi-label">Visitante</div><div class="kpi-value">{away_abbr}</div></div>'
     f'</div>',
     unsafe_allow_html=True,
 )
 
+# Construcción de matriz unificada sin decimales
 matrix_rows = []
 met_lookup = {}
 for idx, row in df_g.iterrows():
@@ -484,7 +659,7 @@ tab_future, tab_top5, tab_teams, tab_sem, tab_conc = st.tabs([
 
 with tab_future:
     eq_vis = [team_abbr(e) for e in equipos]
-    eq_filter = st.pills("Equipos", options=eq_vis, default=eq_vis, selection_mode="multi")
+    eq_filter = st.pills("Filtrar por equipo", options=eq_vis, default=eq_vis, selection_mode="multi")
     view_m = df_matrix[df_matrix["Equipo"].isin(eq_filter)] if eq_filter else df_matrix
 
     col_map = {
@@ -524,16 +699,22 @@ with tab_top5:
         st.markdown(f"#### Local · {home_abbr}")
         for p in top5_team_picks(df_g, store, home_abbr):
             st.markdown(
-                f'<div class="pick-card"><div class="pick-top"><span>{p["jugador"]} · {p["linea"]}</span><span>{p["prob"]}%</span></div>'
-                f'<div style="font-size:0.8rem;color:#64748b;">Esperado: {p["esperado"]}</div></div>',
+                f'<div class="pick-card">'
+                f'<div class="pick-row"><span>{p["jugador"]} · {p["linea"]}</span>'
+                f'<span class="pick-pct">{p["prob"]}%</span></div>'
+                f'<div class="pick-meta">Proyección esperada: {p["esperado"]}</div>'
+                f'</div>',
                 unsafe_allow_html=True,
             )
     with c_away:
         st.markdown(f"#### Visitante · {away_abbr}")
         for p in top5_team_picks(df_g, store, away_abbr):
             st.markdown(
-                f'<div class="pick-card"><div class="pick-top"><span>{p["jugador"]} · {p["linea"]}</span><span>{p["prob"]}%</span></div>'
-                f'<div style="font-size:0.8rem;color:#64748b;">Esperado: {p["esperado"]}</div></div>',
+                f'<div class="pick-card">'
+                f'<div class="pick-row"><span>{p["jugador"]} · {p["linea"]}</span>'
+                f'<span class="pick-pct">{p["prob"]}%</span></div>'
+                f'<div class="pick-meta">Proyección esperada: {p["esperado"]}</div>'
+                f'</div>',
                 unsafe_allow_html=True,
             )
 
@@ -630,11 +811,11 @@ with tab_conc:
         if not pts_real_valid.empty:
             pts_real_sum = int(pts_real_valid.sum())
             delta = pts_real_sum - pts_exp_sum
-            resumen_real = f"Real acumulado: {pts_real_sum} ({delta:+d} vs esperado)."
+            resumen_real = f"Real acumulado: <b>{pts_real_sum}</b> ({delta:+d} vs esperado)."
         else:
             resumen_real = "Sin box score real registrado aún."
         st.markdown(
             f'<div class="note-card"><b>{team_full(eq)} ({abbr})</b> · Esperado: <b>{pts_exp_sum} pts</b> · {resumen_real}<br>'
-            f'Referente: <b>{leader["Jugador"]}</b> ({int(leader["Pts · Esperado"])} pts esperados).</div>',
+            f'Referente ofensivo: <b>{leader["Jugador"]}</b> ({int(leader["Pts · Esperado"])} pts esperados).</div>',
             unsafe_allow_html=True,
         )
