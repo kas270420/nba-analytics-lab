@@ -2,8 +2,8 @@ name: NBA Audit Sync
 
 on:
   schedule:
-    - cron: "0 8 * * *"    # ~2:00 AM CST (cierre de partidos nocturnos)
-    - cron: "0 16 * * *"   # ~10:00 AM CST (repaso / correcciones)
+    - cron: "0 8 * * *"
+    - cron: "0 16 * * *"
   workflow_dispatch:
 
 permissions:
@@ -22,7 +22,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install dependencies
-        run: pip install duckdb pandas numpy
+        run: pip install -r requirements.txt
 
       - name: Sync actual box scores & evaluate audit tables
         run: python scripts/sync_and_audit.py
