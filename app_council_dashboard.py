@@ -8,7 +8,7 @@ import requests
 import streamlit as st
 
 st.set_page_config(
-    page_title="NBA Lab · Broadcast",
+    page_title="NBA Lab · Proyecciones",
     page_icon="🏀",
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -18,7 +18,7 @@ OWNER = "kas270420"
 REPO = "nba-analytics-lab"
 BRANCH = "main"
 DB_PATH = "nba_lab.duckdb"
-TODAY_DATE = date(2026, 12, 30)
+TODAY_DATE = date.today()
 TODAY_STR = TODAY_DATE.isoformat()
 FUTURE_DAYS = 5
 MARKETS = ["pts", "reb", "ast", "pf", "tov", "fg3m", "fta", "fga", "fg3a"]
@@ -42,16 +42,6 @@ NBA_TEAM_NAMES = {
     "1610612762": ("UTA", "Utah Jazz"), "1610612764": ("WAS", "Washington Wizards"),
 }
 
-# Ventana de partidos visibles para los siguientes 5 días (solo agenda; sin simulación futura)
-UPCOMING_SLATE = {
-    "2026-12-30": [("OKC", "MIL"), ("SAS", "MEM"), ("DAL", "MIA"), ("IND", "LAC"), ("CHA", "ORL"), ("CHI", "ATL")],
-    "2026-12-31": [("BOS", "LAL"), ("DEN", "PHX"), ("NYK", "GSW"), ("CLE", "NOP")],
-    "2027-01-01": [("PHI", "HOU"), ("MIN", "TOR"), ("SAC", "POR")],
-    "2027-01-02": [("MIL", "BOS"), ("OKC", "DAL"), ("MIA", "ATL"), ("DEN", "LAC")],
-    "2027-01-03": [("LAL", "PHX"), ("GSW", "CHI"), ("NYK", "IND"), ("MEM", "SAS")],
-    "2027-01-04": [("BOS", "CLE"), ("HOU", "OKC"), ("TOR", "MIA"), ("POR", "DEN")],
-}
-
 COUNCIL_FILES = [
     "council/COUNCIL_CHARTER.md",
     "council/COUNCIL_INSTRUCTIONS.md",
@@ -64,20 +54,19 @@ st.markdown("""
   @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
 
   :root {
-    --bg: #090d16;
-    --panel: #111827;
-    --panel-2: #162033;
-    --line: rgba(148, 163, 184, 0.18);
-    --text: #f1f5f9;
-    --muted: #94a3b8;
-    --accent: #38bdf8;
-    --accent-grad: linear-gradient(135deg, #0ea5e9 0%, #2563eb 100%);
-    --ok-bg: rgba(34, 197, 94, 0.16);
-    --ok-fg: #4ade80;
-    --ok-line: #22c55e;
-    --bad-bg: rgba(239, 68, 68, 0.16);
-    --bad-fg: #f87171;
-    --bad-line: #ef4444;
+    --bg: #F3F5F8;
+    --surface: #FFFFFF;
+    --primary: #374DF5;
+    --primary-dark: #1E2F9C;
+    --text: #1E2229;
+    --muted: #5A6270;
+    --line: #E2E6EE;
+    --ok-bg: #DCFCE7;
+    --ok-fg: #14532D;
+    --ok-line: #16A34A;
+    --bad-bg: #FEE2E2;
+    --bad-fg: #7F1D1D;
+    --bad-line: #DC2626;
     --radius: 16px;
   }
 
@@ -85,92 +74,87 @@ st.markdown("""
     font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
     color: var(--text);
   }
-  .stApp {
-    background:
-      radial-gradient(circle at 12% 0%, rgba(56, 189, 248, 0.12), transparent 36%),
-      radial-gradient(circle at 88% 8%, rgba(37, 99, 235, 0.14), transparent 38%),
-      var(--bg);
-  }
-  .block-container { padding: 1rem 1.6rem 2.5rem 1.6rem; max-width: 100%; }
+  .stApp { background: var(--bg); }
+  .block-container { padding: 1rem 1.5rem 2.4rem 1.5rem; max-width: 100%; }
 
   .topbar {
-    background: rgba(17, 24, 39, 0.88);
-    backdrop-filter: blur(12px);
-    border: 1px solid var(--line);
+    background: linear-gradient(135deg, var(--primary-dark) 0%, var(--primary) 100%);
+    color: #FFFFFF;
     border-radius: var(--radius);
-    padding: 14px 20px;
+    padding: 16px 22px;
     display: flex;
     flex-wrap: wrap;
     justify-content: space-between;
     align-items: center;
     gap: 12px;
     margin-bottom: 12px;
+    box-shadow: 0 8px 24px rgba(55, 77, 245, 0.16);
   }
   .brand-row { display: flex; align-items: center; gap: 12px; }
   .brand-badge {
     width: 38px; height: 38px; border-radius: 12px;
-    background: var(--accent-grad); color: #06101d;
+    background: rgba(255, 255, 255, 0.18);
+    color: #FFFFFF;
     display: flex; align-items: center; justify-content: center;
     font-weight: 800; font-size: 0.85rem;
   }
-  .topbar h1 { margin: 0; font-size: 1.15rem; font-weight: 800; letter-spacing: -0.02em; }
-  .topbar p { margin: 2px 0 0 0; font-size: 0.8rem; color: var(--muted); }
+  .topbar h1 { margin: 0; font-size: 1.2rem; font-weight: 800; letter-spacing: -0.02em; color: #FFFFFF; }
 
   .gate-chip {
-    padding: 6px 13px; border-radius: 999px; font-size: 0.75rem; font-weight: 700;
-    border: 1px solid var(--line);
+    padding: 6px 13px; border-radius: 999px; font-size: 0.76rem; font-weight: 700;
   }
-  .gate-ok { background: var(--ok-bg); color: var(--ok-fg); border-color: rgba(34,197,94,0.35); }
-  .gate-hold { background: var(--bad-bg); color: var(--bad-fg); border-color: rgba(239,68,68,0.35); }
+  .gate-ok { background: var(--ok-bg); color: var(--ok-fg); }
+  .gate-hold { background: var(--bad-bg); color: var(--bad-fg); }
 
   .nav-shell {
-    background: var(--panel);
+    background: var(--surface);
     border: 1px solid var(--line);
     border-radius: var(--radius);
-    padding: 12px 16px;
+    padding: 14px 18px;
     margin-bottom: 12px;
+    box-shadow: 0 2px 8px rgba(30, 34, 41, 0.04);
   }
 
   .strip-5 {
     display: grid;
     grid-template-columns: 1.35fr repeat(4, minmax(0, 1fr));
-    gap: 10px;
+    gap: 12px;
     margin-bottom: 14px;
   }
   .stat-tile {
-    background: var(--panel);
+    background: var(--surface);
     border: 1px solid var(--line);
     border-radius: var(--radius);
-    padding: 13px 16px;
+    padding: 14px 18px;
+    box-shadow: 0 2px 8px rgba(30, 34, 41, 0.04);
   }
   .stat-tile.match-tile {
-    background: var(--accent-grad);
+    background: linear-gradient(135deg, var(--primary-dark) 0%, var(--primary) 100%);
     border-color: transparent;
-    color: #ffffff;
+    color: #FFFFFF;
   }
   .stat-k {
-    font-size: 0.68rem; font-weight: 700; text-transform: uppercase;
-    letter-spacing: 0.06em; color: var(--muted);
+    font-size: 0.7rem; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.05em; color: var(--muted);
   }
-  .match-tile .stat-k { color: rgba(255,255,255,0.82); }
+  .match-tile .stat-k { color: rgba(255, 255, 255, 0.85); }
   .stat-v {
     font-size: 1.4rem; font-weight: 800; margin-top: 3px;
     font-variant-numeric: tabular-nums;
   }
-  .stat-s { font-size: 0.75rem; color: rgba(255,255,255,0.86); margin-top: 2px; }
+  .stat-s { font-size: 0.76rem; color: rgba(255, 255, 255, 0.88); margin-top: 2px; }
 
-  /* Pestañas modernas tipo cápsula oscura */
   div[data-baseweb="tab-list"] {
-    background: var(--panel) !important;
+    background: var(--surface) !important;
     border: 1px solid var(--line) !important;
-    border-radius: 14px !important;
+    border-radius: var(--radius) !important;
     padding: 5px !important;
     gap: 6px !important;
     margin-bottom: 12px !important;
   }
   button[data-baseweb="tab"] {
     border: none !important;
-    border-radius: 10px !important;
+    border-radius: 12px !important;
     padding: 8px 16px !important;
     color: var(--muted) !important;
     font-weight: 600 !important;
@@ -178,26 +162,27 @@ st.markdown("""
     background: transparent !important;
   }
   button[data-baseweb="tab"][aria-selected="true"] {
-    background: var(--panel-2) !important;
-    color: var(--accent) !important;
-    box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.35) !important;
+    background: var(--primary) !important;
+    color: #FFFFFF !important;
+    font-weight: 700 !important;
   }
   div[data-baseweb="tab-highlight"] { display: none !important; }
 
   .pick-box {
-    background: var(--panel);
+    background: var(--surface);
     border: 1px solid var(--line);
-    border-left: 3px solid #64748b;
-    border-radius: 14px;
-    padding: 12px 15px;
-    margin-bottom: 9px;
+    border-left: 4px solid #94A3B8;
+    border-radius: var(--radius);
+    padding: 13px 16px;
+    margin-bottom: 10px;
+    box-shadow: 0 2px 6px rgba(30, 34, 41, 0.03);
   }
-  .pick-box.ok { background: rgba(34,197,94,0.08); border-color: rgba(34,197,94,0.3); border-left-color: var(--ok-line); }
-  .pick-box.bad { background: rgba(239,68,68,0.08); border-color: rgba(239,68,68,0.3); border-left-color: var(--bad-line); }
+  .pick-box.ok { background: #F0FDF4; border-color: #BBF7D0; border-left-color: var(--ok-line); }
+  .pick-box.bad { background: #FEF2F2; border-color: #FECACA; border-left-color: var(--bad-line); }
   .pick-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-weight: 700; font-size: 0.94rem; }
   .pick-tag {
-    padding: 3px 10px; border-radius: 999px; font-size: 0.76rem; font-weight: 700;
-    background: var(--panel-2); color: var(--text); font-variant-numeric: tabular-nums;
+    padding: 3px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 700;
+    background: var(--bg); color: var(--text); font-variant-numeric: tabular-nums;
   }
   .ok .pick-tag { background: var(--ok-bg); color: var(--ok-fg); }
   .bad .pick-tag { background: var(--bad-bg); color: var(--bad-fg); }
@@ -205,18 +190,20 @@ st.markdown("""
 
   .ring-grid {
     display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
-    gap: 10px; margin-bottom: 14px;
+    gap: 12px; margin-bottom: 14px;
   }
   .ring-box {
-    background: var(--panel); border: 1px solid var(--line);
+    background: var(--surface); border: 1px solid var(--line);
     border-radius: var(--radius); padding: 14px; text-align: center;
+    box-shadow: 0 2px 8px rgba(30, 34, 41, 0.04);
   }
   .ring-lbl { font-size: 0.88rem; font-weight: 700; margin-top: 6px; }
   .ring-sub { font-size: 0.76rem; color: var(--muted); }
 
   .conc-box {
-    background: var(--panel); border: 1px solid var(--line);
-    border-radius: 14px; padding: 14px 16px; margin-bottom: 10px;
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: var(--radius); padding: 14px 18px; margin-bottom: 10px;
+    box-shadow: 0 2px 8px rgba(30, 34, 41, 0.04);
   }
   div[data-testid="stDataFrame"] { font-variant-numeric: tabular-nums; }
 
@@ -365,7 +352,7 @@ def strict_met(actual, mn, mx, exp_val, market_key):
 
 
 def green_css(flag):
-    return "background-color: rgba(34,197,94,0.22); color: #4ade80; font-weight: 700;" if flag else ""
+    return "background-color: #DCFCE7; color: #14532D; font-weight: 700;" if flag else ""
 
 
 def ring_svg(pct, label, detail):
@@ -373,14 +360,14 @@ def ring_svg(pct, label, detail):
     r = 30
     circ = 2 * np.pi * r
     dash = circ * (pct / 100.0)
-    color = "#22c55e" if pct >= 65 else ("#38bdf8" if pct >= 45 else "#64748b")
+    color = "#16A34A" if pct >= 65 else ("#374DF5" if pct >= 45 else "#64748B")
     return (
         f'<div class="ring-box">'
         f'<svg width="76" height="76" viewBox="0 0 76 76">'
-        f'<circle cx="38" cy="38" r="{r}" fill="none" stroke="rgba(148,163,184,0.2)" stroke-width="7"/>'
+        f'<circle cx="38" cy="38" r="{r}" fill="none" stroke="#E2E6EE" stroke-width="7"/>'
         f'<circle cx="38" cy="38" r="{r}" fill="none" stroke="{color}" stroke-width="7" '
         f'stroke-dasharray="{dash:.1f} {circ:.1f}" stroke-linecap="round" transform="rotate(-90 38 38)"/>'
-        f'<text x="38" y="43" text-anchor="middle" font-size="14" font-weight="800" fill="#f1f5f9">{pct}%</text>'
+        f'<text x="38" y="43" text-anchor="middle" font-size="14" font-weight="800" fill="#1E2229">{pct}%</text>'
         f'</svg>'
         f'<div class="ring-lbl">{label}</div>'
         f'<div class="ring-sub">{detail}</div>'
@@ -397,7 +384,7 @@ if gate_status == "OK" and not injury_ok:
 chip_cls = "gate-ok" if gate_status == "OK" else "gate-hold"
 st.markdown(
     f'<header class="topbar"><div class="brand-row"><div class="brand-badge">NBA</div>'
-    f'<div><h1>NBA Lab · Broadcast</h1><p>Calendario +5 días · Proyecciones activas hasta {TODAY_STR}</p></div></div>'
+    f'<div><h1>NBA Lab</h1></div></div>'
     f'<span class="gate-chip {chip_cls}">GATE: {gate_status}</span></header>',
     unsafe_allow_html=True,
 )
@@ -432,13 +419,8 @@ selected_date = c_date.selectbox("Fecha", date_options, index=default_date_idx, 
 n_sim = c_sim.select_slider("Simulaciones", options=[1000, 3000, 5000], value=5000, key="sel_sim")
 
 day_games = games_all[games_all["game_date"] == selected_date].reset_index(drop=True)
-if not day_games.empty:
-    game_labels = [f"{' @ '.join(team_abbr(t) for t in r['teams'])}" for _, r in day_games.iterrows()]
-    game_pairs = [tuple(team_abbr(t) for t in r["teams"][:2]) for _, r in day_games.iterrows()]
-else:
-    upcoming = UPCOMING_SLATE.get(selected_date, [])
-    game_labels = [f"{v} @ {l}" for v, l in upcoming]
-    game_pairs = upcoming
+game_labels = [f"{' @ '.join(team_abbr(t) for t in r['teams'])}" for _, r in day_games.iterrows()]
+game_pairs = [tuple(team_abbr(t) for t in r["teams"][:2]) for _, r in day_games.iterrows()]
 
 menu_labels = game_labels + [SLATE_LABEL] if game_labels else [SLATE_LABEL]
 state_key = f"active_game_{selected_date}"
@@ -452,18 +434,12 @@ is_future_date = selected_date > TODAY_STR
 is_slate_view = (sel_val == SLATE_LABEL)
 
 if is_future_date:
-    st.markdown(
-        f'<div class="strip-5">'
-        f'<div class="stat-tile match-tile"><div class="stat-k">Calendario</div><div class="stat-v">{selected_date}</div><div class="stat-s">Agenda +5 días</div></div>'
-        f'<div class="stat-tile"><div class="stat-k">Partidos</div><div class="stat-v">{len(game_labels)}</div></div>'
-        f'<div class="stat-tile"><div class="stat-k">Proyecciones</div><div class="stat-v">Bloqueadas</div></div>'
-        f'<div class="stat-tile"><div class="stat-k">Corte activo</div><div class="stat-v">{TODAY_STR}</div></div>'
-        f'<div class="stat-tile"><div class="stat-k">Estado</div><div class="stat-v">Solo agenda</div></div>'
-        f'</div>',
-        unsafe_allow_html=True,
-    )
-    agenda_df = pd.DataFrame([{"Fecha": selected_date, "Partido": lbl, "Proyección": "Disponible el día del juego"} for lbl in game_labels])
-    st.dataframe(agenda_df, use_container_width=True, hide_index=True)
+    st.info(f"No hay proyecciones disponibles para {selected_date}. Solo se proyectan partidos del día actual ({TODAY_STR}) o anteriores registrados en la base.")
+    con.close()
+    st.stop()
+
+if day_games.empty:
+    st.info(f"No hay partidos registrados en la base para {selected_date}.")
     con.close()
     st.stop()
 
@@ -508,21 +484,12 @@ if is_slate_view:
 sel_idx = game_labels.index(sel_val) if sel_val in game_labels else 0
 match_label = game_labels[sel_idx]
 away_abbr, home_abbr = (game_pairs[sel_idx][0], game_pairs[sel_idx][1]) if sel_idx < len(game_pairs) else ("", "")
+gid = str(day_games.loc[sel_idx, "game_id"])
 
-if not day_games.empty:
-    gid = str(day_games.loc[sel_idx, "game_id"])
-    df_g = con.execute(
-        "SELECT * FROM player_priors_multi WHERE CAST(game_id AS VARCHAR) = ? AND games_prev10 >= 3 AND min_prev10 IS NOT NULL",
-        [gid],
-    ).df()
-else:
-    abbr_to_id = {v[0]: k for k, v in NBA_TEAM_NAMES.items()}
-    ids_pair = [abbr_to_id.get(a, a) for a in (away_abbr, home_abbr)]
-    df_g = con.execute(
-        "SELECT * FROM player_priors_multi WHERE CAST(team_id AS VARCHAR) IN (?, ?) AND games_prev10 >= 3 AND min_prev10 IS NOT NULL ORDER BY game_date DESC LIMIT 30",
-        ids_pair,
-    ).df()
-
+df_g = con.execute(
+    "SELECT * FROM player_priors_multi WHERE CAST(game_id AS VARCHAR) = ? AND games_prev10 >= 3 AND min_prev10 IS NOT NULL",
+    [gid],
+).df()
 if df_g.empty:
     st.warning("No hay jugadores para este partido.")
     con.close()
@@ -706,7 +673,7 @@ with tab_conc:
         resumen_real = f"Real: <b>{int(pts_real_valid.sum())}</b> ({int(pts_real_valid.sum()) - pts_exp_sum:+d} vs esperado)." if not pts_real_valid.empty else "Sin cierre real registrado."
         st.markdown(
             f'<div class="conc-box"><b>{team_full(eq)} ({abbr})</b> · Esperado: <b>{pts_exp_sum} pts</b> · {resumen_real}<br>'
-            f'<span style="color:#94a3b8;">Referente: <b>{leader["Jugador"]}</b> ({int(leader["Pts · Esperado"])} pts esperados).</span></div>',
+            f'<span style="color:#5A6270;">Referente: <b>{leader["Jugador"]}</b> ({int(leader["Pts · Esperado"])} pts esperados).</span></div>',
             unsafe_allow_html=True,
         )
 
