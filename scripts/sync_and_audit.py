@@ -36,11 +36,18 @@ try:
           AND game_id LIKE '002%'
           AND min IS NOT NULL
     """).df()
-    con.register("df_logs", df_logs)
-    con.execute("CREATE OR REPLACE TABLE base_player_logs_multi AS SELECT * FROM df_logs")
     con.execute("DETACH nba_rem;")
-    print(f"Logs actualizados: {len(df_logs)} filas.")
+    if not df_logs.empty:
+        con.register("df_logs", df_logs)
+        con.execute("CREATE OR REPLACE TABLE base_player_logs_multi AS SELECT * FROM df_logs")
+        print(f"Logs actualizados: {len(df_logs)} filas.")
+    else:
+        print("Aviso: fuente remota devolvió 0 filas; se conservan logs locales.")
 except Exception as exc:
+    try:
+        con.execute("DETACH nba_rem;")
+    except Exception:
+        pass
     print(f"Aviso: no se pudo refrescar fuente remota ({exc}). Se audita con los logs locales.")
 
 tables = set(con.execute("SHOW TABLES").df()["name"].tolist())
@@ -101,16 +108,18 @@ if {"projection_snapshots", "base_player_logs_multi"}.issubset(tables):
         FROM joined
     """).df()
 
-    summary = scorecard[scorecard["semaforo"] != "PENDIENTE"].groupby("market", as_index=False).agg(
-        evaluados=("actual_val", "count"),
-        pct_verde=("semaforo", lambda s: round((s == "VERDE").mean() * 100, 1)),
-        pct_naranja=("semaforo", lambda s: round((s == "NARANJA").mean() * 100, 1)),
-        pct_rojo=("semaforo", lambda s: round((s == "ROJO").mean() * 100, 1)),
-        sesgo_p50=("error_p50", "mean"),
-        mae=("abs_error", "mean"),
-    )
+    eval_df = scorecard[scorecard["semaforo"] != "PENDIENTE"]
+    if not eval_df.empty:
+        summary = eval_df.groupby("market", as_index=False).agg(
+            evaluados=("actual_val", "count"),
+            pct_verde=("semaforo", lambda s: round((s == "VERDE").mean() * 100, 1)),
+            pct_naranja=("semaforo", lambda s: round((s == "NARANJA").mean() * 100, 1)),
+            pct_rojo=("semaforo", lambda s: round((s == "ROJO").mean() * 100, 1)),
+            sesgo_p50=("error_p50", "mean"),
+            mae=("abs_error", "mean"),
+        )
+        summary.to_csv("audits/scorecard_summary.csv", index=False)
     misses = scorecard[scorecard["semaforo"] == "ROJO"].sort_values("abs_error", ascending=False).head(50)
-    summary.to_csv("audits/scorecard_summary.csv", index=False)
     misses.to_csv("audits/misses_log.csv", index=False)
 
 con.close()
