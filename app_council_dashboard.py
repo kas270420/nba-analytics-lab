@@ -557,6 +557,10 @@ if not game_labels:
 
 if selected_menu == SLATE_LABEL:
     if use_live_slate:
+        st.info(
+            f"Cartelera ({selected_date}): {len(slate_games)} partidos. "
+            f"Sin cierre propio en `player_priors_multi`; las simulaciones de cada duelo usan el último corte por equipo."
+        )
         st.dataframe(pd.DataFrame(slate_games)[["label", "status"]], use_container_width=True, hide_index=True)
         con.close()
         st.stop()
@@ -653,11 +657,22 @@ df_g = df_g[df_g["team_abbr_tmp"].isin({away_abbr, home_abbr})].sort_values(
     ["team_abbr_tmp", "game_date", "min_prev10"], ascending=[True, False, False]
 )
 df_g = df_g.drop_duplicates(subset=["team_abbr_tmp", "player_id"], keep="first")
-df_g = df_g.groupby("team_abbr_tmp", group_keys=False).head(12).reset_index(drop=True)
+# Limita a rotación activa por equipo para evitar duplicados o inflado de totales
+df_g = (
+    df_g.groupby("team_abbr_tmp", group_keys=False)
+    .head(12)
+    .reset_index(drop=True)
+)
 
 raw_col = "player_name_resolved" if "player_name_resolved" in df_g.columns else ("player_name" if "player_name" in df_g.columns else None)
 raw_vals = df_g[raw_col].tolist() if raw_col else [""] * len(df_g)
 df_g["display_name"] = [resolve_name(p, n, cat) for p, n in zip(df_g["player_id"], raw_vals)]
+
+if is_proxy:
+    st.warning(
+        f"Proyección **PROXY** para {match_label} ({selected_date}) calculada con el último corte por equipo "
+        f"en `player_priors_multi` (sin cierre oficial de esta fecha)."
+    )
 
 equipos = sorted(df_g["team_id"].unique().tolist(), key=team_abbr)
 store = simulate_game(df_g, n_sim=n_sim)
@@ -665,9 +680,15 @@ store = simulate_game(df_g, n_sim=n_sim)
 tot_pts_sim = store["pts"].sum(axis=0)
 tot_min, tot_exp, tot_max = np.percentile(tot_pts_sim, [10, 50, 90])
 
+if tot_exp > 310:
+    st.error(
+        f"Alerta de escala: el total simulado ({int(round(tot_exp))} pts) supera el rango NBA esperado. "
+        f"Revisa si `rpm_prev10_pts` en `player_priors_multi` contiene puntos por partido en lugar de puntos por minuto."
+    )
+
 st.markdown(
     f'<div class="strip-5">'
-    f'<div class="stat-tile match-tile"><div class="stat-k">Partido</div><div class="stat-v">{match_label}</div><div class="stat-s">{selected_date}</div></div>'
+    f'<div class="stat-tile match-tile"><div class="stat-k">Partido</div><div class="stat-v">{match_label}</div><div class="stat-s">{selected_date}{" · PROXY" if is_proxy else ""}</div></div>'
     f'<div class="stat-tile"><div class="stat-k">Puntos Esperados</div><div class="stat-v">{int(round(tot_exp))}</div></div>'
     f'<div class="stat-tile"><div class="stat-k">Rango Min–Max</div><div class="stat-v">{int(round(tot_min))}–{int(round(tot_max))}</div></div>'
     f'<div class="stat-tile"><div class="stat-k">Local</div><div class="stat-v">{home_abbr}</div></div>'
