@@ -42,6 +42,8 @@ NBA_TEAM_NAMES = {
     "1610612762": ("UTA", "Utah Jazz"), "1610612764": ("WAS", "Washington Wizards"),
 }
 
+ABBR_TO_TEAM_ID = {v[0]: k for k, v in NBA_TEAM_NAMES.items()}
+
 COUNCIL_FILES = [
     "council/COUNCIL_CHARTER.md",
     "council/COUNCIL_INSTRUCTIONS.md",
@@ -220,6 +222,34 @@ def team_full(tid):
     return NBA_TEAM_NAMES[s][1] if s in NBA_TEAM_NAMES else s
 
 
+@st.cache_data(ttl=900)
+def fetch_live_scoreboard_games():
+    url = "https://cdn.nba.com/static/json/liveData/scoreboard/todaysScoreboard_00.json"
+    try:
+        r = requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
+        if r.status_code != 200:
+            return []
+        sb = r.json().get("scoreboard", {})
+        gdate = str(sb.get("gameDate", TODAY_STR))[:10]
+        rows = []
+        for g in sb.get("games", []):
+            away = g.get("awayTeam", {})
+            home = g.get("homeTeam", {})
+            a_abbr = away.get("teamTricode") or team_abbr(away.get("teamId", ""))
+            h_abbr = home.get("teamTricode") or team_abbr(home.get("teamId", ""))
+            rows.append({
+                "game_id": str(g.get("gameId", "")),
+                "game_date": gdate,
+                "away": a_abbr,
+                "home": h_abbr,
+                "label": f"{a_abbr} @ {h_abbr}",
+                "status": g.get("gameStatusText", ""),
+            })
+        return rows
+    except Exception:
+        return []
+
+
 @st.cache_data(ttl=3600)
 def fetch_remote_names():
     names = {}
@@ -314,7 +344,7 @@ def simulate_game(df_g: pd.DataFrame, n_sim: int = 3000, seed: int = 42):
     return store
 
 
-def top5_team_picks(df_g, store, target_abbr):
+def top5_team_picks(df_g, store, target_abbr, is_proxy=False):
     picks = []
     for idx, row in df_g.iterrows():
         if team_abbr(row["team_id"]) != target_abbr or float(row["min_prev10"]) < 18:
@@ -328,7 +358,7 @@ def top5_team_picks(df_g, store, target_abbr):
                 continue
             line = max(1, int(np.floor(med * 0.70)))
             prob = int(round(float(np.mean(store[m][idx] >= line)) * 100))
-            real_val = r_int(row[m]) if m in df_g.columns else None
+            real_val = None if is_proxy else (r_int(row[m]) if m in df_g.columns else None)
             if real_val is None:
                 outcome, status_txt = "neutral", f"{prob}%"
             elif real_val >= line:
@@ -440,11 +470,23 @@ n_sim = c_sim.select_slider(
 )
 
 day_games = games_all[games_all["game_date"] == selected_date].reset_index(drop=True)
-game_labels = [f"{' @ '.join(team_abbr(t) for t in r['teams'])}" for _, r in day_games.iterrows()]
-game_pairs = [
-    (team_abbr(r["teams"][0]), team_abbr(r["teams"][1]) if len(r["teams"]) > 1 else team_abbr(r["teams"][0]))
-    for _, r in day_games.iterrows()
-]
+live_games = fetch_live_scoreboard_games() if selected_date == TODAY_STR else []
+
+use_live_slate = False
+if not day_games.empty:
+    game_ids = [str(r["game_id"]) for _, r in day_games.iterrows()]
+    game_labels = [f"{' @ '.join(team_abbr(t) for t in r['teams'])}" for _, r in day_games.iterrows()]
+    game_pairs = [
+        (team_abbr(r["teams"][0]), team_abbr(r["teams"][1]) if len(r["teams"]) > 1 else team_abbr(r["teams"][0]))
+        for _, r in day_games.iterrows()
+    ]
+elif live_games:
+    use_live_slate = True
+    game_ids = [g["game_id"] for g in live_games]
+    game_labels = [g["label"] for g in live_games]
+    game_pairs = [(g["away"], g["home"]) for g in live_games]
+else:
+    game_ids, game_labels, game_pairs = [], [], []
 
 menu_options = game_labels + [SLATE_LABEL] if game_labels else [SLATE_LABEL]
 if "game_choice_idx" not in st.session_state or st.session_state["game_choice_idx"] >= len(menu_options):
@@ -460,24 +502,27 @@ selected_menu = c_pick.radio(
 st.session_state["game_choice_idx"] = menu_options.index(selected_menu)
 st.markdown('</div>', unsafe_allow_html=True)
 
-is_future_date = selected_date > TODAY_STR
-is_slate_view = (selected_menu == SLATE_LABEL)
-
-if is_future_date:
+if selected_date > TODAY_STR:
     st.info(f"No hay proyecciones disponibles para {selected_date}. Solo se proyectan partidos hasta {TODAY_STR}.")
     con.close()
     st.stop()
 
-if day_games.empty:
+if not game_labels:
     latest_db_date = db_dates[0] if db_dates else None
-    msg = f"No hay partidos cargados en `nba_lab.duckdb` para {selected_date}."
+    msg = f"No hay partidos disponibles para {selected_date}."
     if latest_db_date:
-        msg += f" Última fecha disponible en la base: {latest_db_date}."
+        msg += f" Última fecha en DuckDB: {latest_db_date}."
     st.warning(msg)
     con.close()
     st.stop()
 
-if is_slate_view:
+if selected_menu == SLATE_LABEL:
+    if use_live_slate:
+        st.info(f"Cartelera en vivo ({TODAY_STR}): {len(live_games)} partidos. Aún no hay filas de hoy en `player_priors_multi`.")
+        st.dataframe(pd.DataFrame(live_games)[["label", "status"]], use_container_width=True, hide_index=True)
+        con.close()
+        st.stop()
+
     day_df = con.execute(
         """
         SELECT *
@@ -523,20 +568,10 @@ if is_slate_view:
 sel_idx = game_labels.index(selected_menu)
 match_label = game_labels[sel_idx]
 away_abbr, home_abbr = game_pairs[sel_idx]
-gid = str(day_games.loc[sel_idx, "game_id"])
+gid = game_ids[sel_idx]
+is_proxy = False
 
-df_g = con.execute(
-    """
-    SELECT *
-    FROM player_priors_multi
-    WHERE CAST(game_id AS VARCHAR) = ?
-      AND games_prev10 >= 3
-      AND min_prev10 IS NOT NULL
-    """,
-    [gid],
-).df()
-
-if df_g.empty:
+if not use_live_slate:
     df_g = con.execute(
         """
         SELECT *
@@ -546,6 +581,26 @@ if df_g.empty:
         """,
         [gid],
     ).df()
+else:
+    is_proxy = True
+    tids = [ABBR_TO_TEAM_ID.get(a, a) for a in (away_abbr, home_abbr)]
+    df_g = con.execute(
+        """
+        WITH ranked AS (
+            SELECT *,
+                   ROW_NUMBER() OVER (PARTITION BY team_id, player_id ORDER BY game_date DESC) AS rn
+            FROM player_priors_multi
+            WHERE CAST(team_id AS VARCHAR) IN (?, ?)
+              AND min_prev10 IS NOT NULL
+        )
+        SELECT * FROM ranked WHERE rn = 1
+        """,
+        tids,
+    ).df()
+    if not df_g.empty:
+        for col in ["pts", "reb", "ast", "fg3m", "fg3a", "fga", "fta", "tov", "pf"]:
+            if col in df_g.columns:
+                df_g[col] = np.nan
 
 if df_g.empty:
     st.warning("No hay jugadores para este partido.")
@@ -561,6 +616,9 @@ raw_col = "player_name_resolved" if "player_name_resolved" in df_g.columns else 
 raw_vals = df_g[raw_col].tolist() if raw_col else [""] * len(df_g)
 df_g["display_name"] = [resolve_name(p, n, cat) for p, n in zip(df_g["player_id"], raw_vals)]
 
+if is_proxy:
+    st.warning(f"Mostrando proyección **PROXY** para {match_label} ({selected_date}) con el último corte disponible por equipo en `player_priors_multi`.")
+
 equipos = sorted(df_g["team_id"].unique().tolist(), key=team_abbr)
 store = simulate_game(df_g, n_sim=n_sim)
 
@@ -569,7 +627,7 @@ tot_min, tot_exp, tot_max = np.percentile(tot_pts_sim, [10, 50, 90])
 
 st.markdown(
     f'<div class="strip-5">'
-    f'<div class="stat-tile match-tile"><div class="stat-k">Partido</div><div class="stat-v">{match_label}</div><div class="stat-s">{selected_date}</div></div>'
+    f'<div class="stat-tile match-tile"><div class="stat-k">Partido</div><div class="stat-v">{match_label}</div><div class="stat-s">{selected_date}{" · PROXY" if is_proxy else ""}</div></div>'
     f'<div class="stat-tile"><div class="stat-k">Puntos Esperados</div><div class="stat-v">{int(round(tot_exp))}</div></div>'
     f'<div class="stat-tile"><div class="stat-k">Rango Min–Max</div><div class="stat-v">{int(round(tot_min))}–{int(round(tot_max))}</div></div>'
     f'<div class="stat-tile"><div class="stat-k">Local</div><div class="stat-v">{home_abbr}</div></div>'
@@ -590,15 +648,15 @@ for idx, row in df_g.iterrows():
     tov_exp = int(round(np.median(store["tov"][idx]))) if "tov" in store else 0
     pf_exp = int(round(np.median(store["pf"][idx]))) if "pf" in store else 0
 
-    pts_real = r_int(row["pts"]) if "pts" in df_g.columns else None
-    reb_real = r_int(row["reb"]) if "reb" in df_g.columns else None
-    ast_real = r_int(row["ast"]) if "ast" in df_g.columns else None
-    fg3_real = r_int(row["fg3m"]) if "fg3m" in df_g.columns else None
-    fg3a_real = r_int(row["fg3a"]) if "fg3a" in df_g.columns else None
-    fga_real = r_int(row["fga"]) if "fga" in df_g.columns else None
-    fta_real = r_int(row["fta"]) if "fta" in df_g.columns else None
-    tov_real = r_int(row["tov"]) if "tov" in df_g.columns else None
-    pf_real = r_int(row["pf"]) if "pf" in df_g.columns else None
+    pts_real = None if is_proxy else (r_int(row["pts"]) if "pts" in df_g.columns else None)
+    reb_real = None if is_proxy else (r_int(row["reb"]) if "reb" in df_g.columns else None)
+    ast_real = None if is_proxy else (r_int(row["ast"]) if "ast" in df_g.columns else None)
+    fg3_real = None if is_proxy else (r_int(row["fg3m"]) if "fg3m" in df_g.columns else None)
+    fg3a_real = None if is_proxy else (r_int(row["fg3a"]) if "fg3a" in df_g.columns else None)
+    fga_real = None if is_proxy else (r_int(row["fga"]) if "fga" in df_g.columns else None)
+    fta_real = None if is_proxy else (r_int(row["fta"]) if "fta" in df_g.columns else None)
+    tov_real = None if is_proxy else (r_int(row["tov"]) if "tov" in df_g.columns else None)
+    pf_real = None if is_proxy else (r_int(row["pf"]) if "pf" in df_g.columns else None)
 
     met_lookup[idx] = {
         "pts": strict_met(pts_real, p_min, p_max, p_exp, "pts"),
@@ -660,7 +718,7 @@ with tab_top5:
     for col_ui, title, abbr in [(c_home, f"Local · {home_abbr}", home_abbr), (c_away, f"Visitante · {away_abbr}", away_abbr)]:
         with col_ui:
             st.markdown(f"#### {title}")
-            for p in top5_team_picks(df_g, store, abbr):
+            for p in top5_team_picks(df_g, store, abbr, is_proxy=is_proxy):
                 cls = "" if p["outcome"] == "neutral" else p["outcome"]
                 st.markdown(
                     f'<div class="pick-box {cls}"><div class="pick-top"><span>{p["jugador"]} · {p["linea"]}</span>'
@@ -682,7 +740,7 @@ with tab_teams:
                 tot = store[m][mask].sum(axis=0)
                 exp_t, min_t, max_t = int(round(float(np.median(tot)))), int(round(float(np.percentile(tot, 10)))), int(round(float(np.percentile(tot, 90))))
                 r[lbl] = f"{exp_t} ({min_t}–{max_t})"
-                real_sum = df_g.loc[idxs, m].dropna().sum() if m in df_g.columns else np.nan
+                real_sum = np.nan if is_proxy else (df_g.loc[idxs, m].dropna().sum() if m in df_g.columns else np.nan)
                 flags_t[lbl] = (not pd.isna(real_sum)) and (min_t <= real_sum <= max_t)
         team_met[r["Equipo"]] = flags_t
         rows_t.append(r)
