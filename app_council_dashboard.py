@@ -18,7 +18,7 @@ OWNER = "kas270420"
 REPO = "nba-analytics-lab"
 BRANCH = "main"
 DB_PATH = "nba_lab.duckdb"
-TODAY_DATE = date(2026, 12, 30)
+TODAY_DATE = date.today()
 TODAY_STR = TODAY_DATE.isoformat()
 FUTURE_DAYS = 5
 MARKETS = ["pts", "reb", "ast", "pf", "tov", "fg3m", "fta", "fga", "fg3a"]
@@ -416,8 +416,8 @@ games_all = con.execute("""
         SUBSTR(CAST(game_date AS VARCHAR), 1, 10) AS game_date,
         LIST(DISTINCT CAST(team_id AS VARCHAR)) AS teams
     FROM player_priors_multi
-    WHERE games_prev10 >= 3
     GROUP BY game_id, game_date
+    HAVING COUNT(*) >= 4
     ORDER BY game_date DESC, game_id DESC
     LIMIT 400
 """).df()
@@ -483,7 +483,6 @@ if is_slate_view:
         SELECT *
         FROM player_priors_multi
         WHERE SUBSTR(CAST(game_date AS VARCHAR), 1, 10) = ?
-          AND games_prev10 >= 3
           AND min_prev10 IS NOT NULL
         """,
         [selected_date],
@@ -536,6 +535,18 @@ df_g = con.execute(
     """,
     [gid],
 ).df()
+
+if df_g.empty:
+    df_g = con.execute(
+        """
+        SELECT *
+        FROM player_priors_multi
+        WHERE CAST(game_id AS VARCHAR) = ?
+          AND min_prev10 IS NOT NULL
+        """,
+        [gid],
+    ).df()
+
 if df_g.empty:
     st.warning("No hay jugadores para este partido.")
     con.close()
