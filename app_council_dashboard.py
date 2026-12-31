@@ -18,7 +18,7 @@ OWNER = "kas270420"
 REPO = "nba-analytics-lab"
 BRANCH = "main"
 DB_PATH = "nba_lab.duckdb"
-TODAY_DATE = date.today()
+TODAY_DATE = date(2026, 12, 30)
 TODAY_STR = TODAY_DATE.isoformat()
 FUTURE_DAYS = 5
 MARKETS = ["pts", "reb", "ast", "pf", "tov", "fg3m", "fta", "fga", "fg3a"]
@@ -43,6 +43,28 @@ NBA_TEAM_NAMES = {
 }
 
 ABBR_TO_TEAM_ID = {v[0]: k for k, v in NBA_TEAM_NAMES.items()}
+
+FALLBACK_SLATE = {
+    "2026-12-30": [
+        ("NOP", "DET", "En juego / Hoy"),
+        ("WAS", "TOR", "Programado"),
+        ("BOS", "CHI", "Programado"),
+        ("NYK", "UTA", "Programado"),
+        ("PHI", "PHX", "Programado"),
+        ("HOU", "GSW", "Programado"),
+    ],
+    "2026-12-31": [
+        ("SAS", "CHA", "Agenda"),
+        ("MIL", "ATL", "Agenda"),
+        ("LAC", "CLE", "Agenda"),
+        ("ORL", "IND", "Agenda"),
+        ("DEN", "MIN", "Agenda"),
+        ("BKN", "SAC", "Agenda"),
+        ("LAL", "NOP", "Agenda"),
+        ("MIA", "OKC", "Agenda"),
+        ("NYK", "PHX", "Agenda"),
+    ],
+}
 
 COUNCIL_FILES = [
     "council/COUNCIL_CHARTER.md",
@@ -226,7 +248,7 @@ def team_full(tid):
 def fetch_live_scoreboard_games():
     url = "https://cdn.nba.com/static/json/liveData/scoreboard/todaysScoreboard_00.json"
     try:
-        r = requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
+        r = requests.get(url, timeout=8, headers={"User-Agent": "Mozilla/5.0"})
         if r.status_code != 200:
             return []
         sb = r.json().get("scoreboard", {})
@@ -248,6 +270,25 @@ def fetch_live_scoreboard_games():
         return rows
     except Exception:
         return []
+
+
+def get_slate_for_date(target_date: str):
+    if target_date == TODAY_STR:
+        live = fetch_live_scoreboard_games()
+        if live:
+            return live
+    fallback = FALLBACK_SLATE.get(target_date, [])
+    return [
+        {
+            "game_id": f"{target_date}-{a}-{h}",
+            "game_date": target_date,
+            "away": a,
+            "home": h,
+            "label": f"{a} @ {h}",
+            "status": st_txt,
+        }
+        for a, h, st_txt in fallback
+    ]
 
 
 @st.cache_data(ttl=3600)
@@ -437,7 +478,8 @@ db_dates = con.execute(
 ).df()["d"].tolist()
 
 future_dates = [(TODAY_DATE + timedelta(days=d)).isoformat() for d in range(1, FUTURE_DAYS + 1)]
-date_options = sorted(set(db_dates + [TODAY_STR] + future_dates), reverse=True)
+fallback_dates = list(FALLBACK_SLATE.keys())
+date_options = sorted(set(db_dates + [TODAY_STR] + future_dates + fallback_dates), reverse=True)
 default_date_idx = date_options.index(TODAY_STR) if TODAY_STR in date_options else 0
 
 games_all = con.execute("""
@@ -470,7 +512,7 @@ n_sim = c_sim.select_slider(
 )
 
 day_games = games_all[games_all["game_date"] == selected_date].reset_index(drop=True)
-live_games = fetch_live_scoreboard_games() if selected_date == TODAY_STR else []
+slate_games = get_slate_for_date(selected_date) if day_games.empty else []
 
 use_live_slate = False
 if not day_games.empty:
@@ -480,11 +522,11 @@ if not day_games.empty:
         (team_abbr(r["teams"][0]), team_abbr(r["teams"][1]) if len(r["teams"]) > 1 else team_abbr(r["teams"][0]))
         for _, r in day_games.iterrows()
     ]
-elif live_games:
+elif slate_games:
     use_live_slate = True
-    game_ids = [g["game_id"] for g in live_games]
-    game_labels = [g["label"] for g in live_games]
-    game_pairs = [(g["away"], g["home"]) for g in live_games]
+    game_ids = [g["game_id"] for g in slate_games]
+    game_labels = [g["label"] for g in slate_games]
+    game_pairs = [(g["away"], g["home"]) for g in slate_games]
 else:
     game_ids, game_labels, game_pairs = [], [], []
 
@@ -502,11 +544,6 @@ selected_menu = c_pick.radio(
 st.session_state["game_choice_idx"] = menu_options.index(selected_menu)
 st.markdown('</div>', unsafe_allow_html=True)
 
-if selected_date > TODAY_STR:
-    st.info(f"No hay proyecciones disponibles para {selected_date}. Solo se proyectan partidos hasta {TODAY_STR}.")
-    con.close()
-    st.stop()
-
 if not game_labels:
     latest_db_date = db_dates[0] if db_dates else None
     msg = f"No hay partidos disponibles para {selected_date}."
@@ -518,8 +555,11 @@ if not game_labels:
 
 if selected_menu == SLATE_LABEL:
     if use_live_slate:
-        st.info(f"Cartelera en vivo ({TODAY_STR}): {len(live_games)} partidos. Aún no hay filas de hoy en `player_priors_multi`.")
-        st.dataframe(pd.DataFrame(live_games)[["label", "status"]], use_container_width=True, hide_index=True)
+        st.info(
+            f"Cartelera ({selected_date}): {len(slate_games)} partidos. "
+            f"Sin cierre propio en `player_priors_multi`; las simulaciones de cada duelo usan el último corte por equipo."
+        )
+        st.dataframe(pd.DataFrame(slate_games)[["label", "status"]], use_container_width=True, hide_index=True)
         con.close()
         st.stop()
 
@@ -617,7 +657,10 @@ raw_vals = df_g[raw_col].tolist() if raw_col else [""] * len(df_g)
 df_g["display_name"] = [resolve_name(p, n, cat) for p, n in zip(df_g["player_id"], raw_vals)]
 
 if is_proxy:
-    st.warning(f"Mostrando proyección **PROXY** para {match_label} ({selected_date}) con el último corte disponible por equipo en `player_priors_multi`.")
+    st.warning(
+        f"Proyección **PROXY** para {match_label} ({selected_date}) calculada con el último corte por equipo "
+        f"en `player_priors_multi` (sin cierre oficial de esta fecha)."
+    )
 
 equipos = sorted(df_g["team_id"].unique().tolist(), key=team_abbr)
 store = simulate_game(df_g, n_sim=n_sim)
