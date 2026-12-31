@@ -1,11 +1,16 @@
-from datetime import date, timedelta
-from io import StringIO
+from datetime import datetime, timedelta
 import os
+from pathlib import Path
+from zoneinfo import ZoneInfo
 import duckdb
 import numpy as np
 import pandas as pd
 import requests
 import streamlit as st
+
+from nbalab.metrics import cumple
+from nbalab.minutes import scale_minutes
+from nbalab.simulation import MARKETS, simulate_game
 
 st.set_page_config(
     page_title="NBA Lab · Proyecciones",
@@ -17,11 +22,12 @@ st.set_page_config(
 OWNER = "kas270420"
 REPO = "nba-analytics-lab"
 BRANCH = "main"
-DB_PATH = "nba_lab.duckdb"
-TODAY_DATE = date(2026, 12, 30)
+ROOT = Path(__file__).resolve().parent
+DB_PATH = str(ROOT / "nba_lab.duckdb")
+# La NBA organiza su calendario con la hora del este de EE. UU.
+TODAY_DATE = datetime.now(ZoneInfo("America/New_York")).date()
 TODAY_STR = TODAY_DATE.isoformat()
 FUTURE_DAYS = 5
-MARKETS = ["pts", "reb", "ast", "pf", "tov", "fg3m", "fta", "fga", "fg3a"]
 SLATE_LABEL = "Resumen de la jornada"
 
 NBA_TEAM_NAMES = {
@@ -44,27 +50,8 @@ NBA_TEAM_NAMES = {
 
 ABBR_TO_TEAM_ID = {v[0]: k for k, v in NBA_TEAM_NAMES.items()}
 
-FALLBACK_SLATE = {
-    "2026-12-30": [
-        ("NOP", "DET", "En juego / Hoy"),
-        ("WAS", "TOR", "Programado"),
-        ("BOS", "CHI", "Programado"),
-        ("NYK", "UTA", "Programado"),
-        ("PHI", "PHX", "Programado"),
-        ("HOU", "GSW", "Programado"),
-    ],
-    "2026-12-31": [
-        ("SAS", "CHA", "Agenda"),
-        ("MIL", "ATL", "Agenda"),
-        ("LAC", "CLE", "Agenda"),
-        ("ORL", "IND", "Agenda"),
-        ("DEN", "MIN", "Agenda"),
-        ("BKN", "SAC", "Agenda"),
-        ("LAL", "NOP", "Agenda"),
-        ("MIA", "OKC", "Agenda"),
-        ("NYK", "PHX", "Agenda"),
-    ],
-}
+# Sin agendas escritas a mano: caducan y muestran partidos falsos.
+FALLBACK_SLATE = {}
 
 COUNCIL_FILES = [
     "council/COUNCIL_CHARTER.md",
@@ -275,6 +262,7 @@ def fetch_live_scoreboard_games():
 def get_slate_for_date(target_date: str):
     if target_date == TODAY_STR:
         live = fetch_live_scoreboard_games()
+        live = [g for g in live if g["game_date"] == target_date]
         if live:
             return live
     fallback = FALLBACK_SLATE.get(target_date, [])
@@ -291,41 +279,17 @@ def get_slate_for_date(target_date: str):
     ]
 
 
-@st.cache_data(ttl=3600)
-def fetch_remote_names():
-    names = {}
-    url = f"https://raw.githubusercontent.com/{OWNER}/{REPO}/{BRANCH}/audits/player_names.csv"
-    try:
-        r = requests.get(url, timeout=8)
-        if r.status_code == 200 and r.text.strip():
-            df_r = pd.read_csv(StringIO(r.text))
-            for _, row in df_r.iterrows():
-                pid = str(row.get("player_id", "")).strip()
-                nm = str(row.get("player_name", "")).strip()
-                if pid and nm and nm.lower() != "nan":
-                    names[pid] = nm
-    except Exception:
-        pass
-    return names
-
-
 def load_name_catalog(con, tables_now):
-    cat = dict(fetch_remote_names())
-    if os.path.exists("audits/player_names.csv"):
-        df_c = pd.read_csv("audits/player_names.csv")
-        for _, r in df_c.iterrows():
-            pid = str(r.get("player_id", "")).strip()
-            nm = str(r.get("player_name", "")).strip()
-            if pid and nm and nm.lower() != "nan":
-                cat[pid] = nm
+    frames = []
+    path = ROOT / "audits" / "player_names.csv"
+    if path.exists():
+        frames.append(pd.read_csv(path, dtype={"player_id": str}))
     if "player_dim" in tables_now:
-        df_d = con.execute("SELECT CAST(player_id AS VARCHAR) AS player_id, player_name FROM player_dim").df()
-        for _, r in df_d.iterrows():
-            pid = str(r.get("player_id", "")).strip()
-            nm = str(r.get("player_name", "")).strip()
-            if pid and nm and nm.lower() != "nan":
-                cat[pid] = nm
-    return cat
+        frames.append(con.execute("SELECT CAST(player_id AS VARCHAR) AS player_id, player_name FROM player_dim").df())
+    if not frames:
+        return {}
+    names = pd.concat(frames, ignore_index=True).dropna(subset=["player_id", "player_name"])
+    return dict(zip(names["player_id"].astype(str), names["player_name"].astype(str)))
 
 
 def resolve_name(pid, raw_name, cat):
@@ -346,45 +310,9 @@ def r_int(val):
 
 @st.cache_data(ttl=300)
 def check_council_gate():
-    missing = []
-    for p in COUNCIL_FILES:
-        url = f"https://raw.githubusercontent.com/{OWNER}/{REPO}/{BRANCH}/{p}"
-        try:
-            r = requests.get(url, timeout=8)
-            if r.status_code != 200 or not r.text.strip():
-                missing.append(p)
-        except Exception:
-            missing.append(p)
-    return ("OK" if not missing else "HOLD"), missing
-
-
-def simulate_game(df_g: pd.DataFrame, n_sim: int = 3000, seed: int = 42):
-    rng = np.random.default_rng(seed)
-    teams = df_g["team_id"].unique()
-    pace_mult = {t: np.clip(rng.normal(1.0, 0.045, size=n_sim), 0.85, 1.15) for t in teams}
-    store = {}
-    max_rpm = {"pts": 1.4, "reb": 0.7, "ast": 0.6, "pf": 0.25, "tov": 0.25, "fg3m": 0.35, "fta": 0.55, "fga": 1.1, "fg3a": 0.7}
-    for m in MARKETS:
-        rpm_c, mult_c = f"rpm_prev10_{m}", f"opp_mult_{m}"
-        if rpm_c not in df_g.columns:
-            continue
-        mat = np.zeros((len(df_g), n_sim), dtype=np.float64)
-        for i, (_, row) in enumerate(df_g.iterrows()):
-            pf = pace_mult[row["team_id"]]
-            min_s = np.clip(rng.normal(np.clip(float(row["min_prev10"]), 0.0, 42.0), 4.0, size=n_sim), 0, 48)
-            opp_f = np.clip(float(row[mult_c]) if pd.notna(row[mult_c]) else 1.0, 0.80, 1.25)
-            rpm_raw = max(float(row[rpm_c]) if pd.notna(row[rpm_c]) else 0.0, 0.0)
-            rpm = min(rpm_raw, max_rpm.get(m, 1.5))
-            draws = rng.poisson(np.clip(min_s * rpm * pf * opp_f, 0.02, 60.0)).astype(float)
-            if m == "pf":
-                draws = np.clip(draws, 0, 6)
-            mat[i] = draws
-        store[m] = mat
-    if "fga" in store and "fg3a" in store:
-        store["fg3a"] = np.minimum(store["fg3a"], store["fga"])
-    if "fg3a" in store and "fg3m" in store:
-        store["fg3m"] = np.minimum(store["fg3m"], store["fg3a"])
-    return store
+    missing = [p for p in COUNCIL_FILES
+               if not (ROOT / p).is_file() or (ROOT / p).stat().st_size == 0]
+    return ("HOLD" if missing else "OK"), missing
 
 
 def top5_team_picks(df_g, store, target_abbr, is_proxy=False):
@@ -415,13 +343,6 @@ def top5_team_picks(df_g, store, target_abbr, is_proxy=False):
     return sorted(picks, key=lambda x: x["prob"], reverse=True)[:5]
 
 
-def strict_met(actual, mn, mx, exp_val, market_key):
-    if actual is None or pd.isna(actual):
-        return False
-    a = float(actual)
-    return (a <= float(exp_val)) if market_key in {"tov", "pf"} else (float(mn) <= a <= float(mx))
-
-
 def green_css(flag):
     return "background-color: #DCFCE7; color: #14532D; font-weight: 700;" if flag else ""
 
@@ -450,10 +371,10 @@ def _on_date_change():
     st.session_state["game_choice_idx"] = 0
 
 
-gate_status, _ = check_council_gate()
+gate_status, gate_missing = check_council_gate()
 with st.sidebar:
-    injury_ok = st.checkbox("Cruce oficial + reportes confirmado", value=True)
-if gate_status == "OK" and not injury_ok:
+    injury_ok = st.checkbox("Cruce oficial + reportes confirmado", value=False)
+if not injury_ok:
     gate_status = "HOLD"
 
 chip_cls = "gate-ok" if gate_status == "OK" else "gate-hold"
@@ -463,7 +384,13 @@ st.markdown(
     f'<span class="gate-chip {chip_cls}">GATE: {gate_status}</span></header>',
     unsafe_allow_html=True,
 )
-if gate_status != "OK" or not os.path.exists(DB_PATH):
+if gate_missing:
+    st.error(f"Faltan archivos del council: {', '.join(gate_missing)}")
+    st.stop()
+if not injury_ok:
+    st.warning("Lesiones sin confirmar (GATE: HOLD). Proyecciones provisionales.")
+if not os.path.exists(DB_PATH):
+    st.error("No se encontró nba_lab.duckdb")
     st.stop()
 
 con = duckdb.connect(DB_PATH, read_only=True)
@@ -480,21 +407,27 @@ db_dates = con.execute(
 ).df()["d"].tolist()
 
 future_dates = [(TODAY_DATE + timedelta(days=d)).isoformat() for d in range(1, FUTURE_DAYS + 1)]
-fallback_dates = list(FALLBACK_SLATE.keys())
-date_options = sorted(set(db_dates + [TODAY_STR] + future_dates + fallback_dates), reverse=True)
+date_options = sorted(set(db_dates + [TODAY_STR] + future_dates), reverse=True)
+logs_until = None
+if "base_player_logs_multi" in tables_now:
+    logs_until = con.execute("SELECT MAX(SUBSTR(CAST(game_date AS VARCHAR), 1, 10)) FROM base_player_logs_multi").fetchone()[0]
+st.caption(
+    f"Base de proyección hasta: {db_dates[0] if db_dates else 'sin datos'} · "
+    f"Box scores hasta: {logs_until or 'sin datos'} · Hoy (hora del este): {TODAY_STR}"
+)
 default_date_idx = date_options.index(TODAY_STR) if TODAY_STR in date_options else 0
 
 games_all = con.execute("""
     SELECT
         CAST(game_id AS VARCHAR) AS game_id,
         SUBSTR(CAST(game_date AS VARCHAR), 1, 10) AS game_date,
-        LIST(DISTINCT CAST(team_id AS VARCHAR)) AS teams
+        MAX(CAST(team_id AS VARCHAR)) FILTER (WHERE TRY_CAST(home AS BOOLEAN) = FALSE) AS away_id,
+        MAX(CAST(team_id AS VARCHAR)) FILTER (WHERE TRY_CAST(home AS BOOLEAN) = TRUE) AS home_id
     FROM player_priors_multi
-    GROUP BY game_id, game_date
+    GROUP BY 1, 2
     HAVING COUNT(*) >= 4
-    ORDER BY game_date DESC, game_id DESC
-    LIMIT 400
-""").df()
+    ORDER BY 2 DESC, 1 DESC
+""").df().dropna(subset=["away_id", "home_id"])
 
 st.markdown('<div class="nav-shell">', unsafe_allow_html=True)
 c_date, c_sim, c_pick = st.columns([1.35, 1.25, 4.9], gap="medium")
@@ -518,12 +451,9 @@ slate_games = get_slate_for_date(selected_date) if day_games.empty else []
 
 use_live_slate = False
 if not day_games.empty:
-    game_ids = [str(r["game_id"]) for _, r in day_games.iterrows()]
-    game_labels = [f"{' @ '.join(team_abbr(t) for t in r['teams'])}" for _, r in day_games.iterrows()]
-    game_pairs = [
-        (team_abbr(r["teams"][0]), team_abbr(r["teams"][1]) if len(r["teams"]) > 1 else team_abbr(r["teams"][0]))
-        for _, r in day_games.iterrows()
-    ]
+    game_ids = day_games["game_id"].tolist()
+    game_pairs = [(team_abbr(a), team_abbr(h)) for a, h in zip(day_games["away_id"], day_games["home_id"])]
+    game_labels = [f"{a} @ {h}" for a, h in game_pairs]
 elif slate_games:
     use_live_slate = True
     game_ids = [g["game_id"] for g in slate_games]
@@ -586,16 +516,6 @@ if selected_menu == SLATE_LABEL:
     )
     if not day_df.empty:
         day_df["eq"] = day_df["team_id"].map(team_abbr)
-        rings_html = []
-        for mk, lbl in [("pts", "Puntos"), ("reb", "Rebotes"), ("ast", "Asistencias"), ("fg3m", "Triples"), ("tov", "Pérdidas"), ("pf", "Faltas")]:
-            rpm_c = f"rpm_prev10_{mk}"
-            if mk in day_df.columns and rpm_c in day_df.columns:
-                esp = day_df[rpm_c] * day_df["min_prev10"]
-                valid = day_df[mk].notna() & esp.notna()
-                if valid.any():
-                    ok_s = (day_df.loc[valid, mk] <= esp.loc[valid]) if mk in {"tov", "pf"} else ((day_df.loc[valid, mk] - esp.loc[valid]).abs() <= np.maximum(2.0, esp.loc[valid] * 0.25))
-                    rings_html.append(ring_svg(float(ok_s.mean() * 100), lbl, f"{int(ok_s.sum())}/{int(valid.sum())}"))
-        st.markdown(f'<div class="ring-grid">{"".join(rings_html)}</div>', unsafe_allow_html=True)
         team_sum = day_df.groupby("eq", as_index=False).agg(
             Jugadores=("player_id", "nunique"),
             Minutos=("min_prev10", lambda s: int(round(s.sum()))),
@@ -628,20 +548,19 @@ else:
     tids = [ABBR_TO_TEAM_ID.get(a, a) for a in (away_abbr, home_abbr)]
     df_g = con.execute(
         """
-        WITH ranked AS (
-            SELECT *,
-                   ROW_NUMBER() OVER (
-                       PARTITION BY CAST(team_id AS VARCHAR), CAST(player_id AS VARCHAR)
-                       ORDER BY game_date DESC
-                   ) AS rn
-            FROM player_priors_multi
-            WHERE CAST(team_id AS VARCHAR) IN (?, ?)
+        SELECT * FROM (
+            SELECT * FROM player_priors_multi
+            WHERE CAST(game_date AS DATE) < CAST(? AS DATE)
+              AND CAST(game_date AS DATE) >= CAST(? AS DATE) - INTERVAL 30 DAY
               AND min_prev10 IS NOT NULL
-        )
-        SELECT * FROM ranked WHERE rn = 1
+            QUALIFY ROW_NUMBER() OVER (PARTITION BY player_id ORDER BY game_date DESC) = 1
+        ) WHERE CAST(team_id AS VARCHAR) IN (?, ?)
         """,
-        tids,
+        [selected_date, selected_date, *tids],
     ).df()
+    for col in df_g.columns:
+        if col.startswith("opp_mult_"):
+            df_g[col] = 1.0
     if not df_g.empty:
         for col in ["pts", "reb", "ast", "fg3m", "fg3a", "fga", "fta", "tov", "pf"]:
             if col in df_g.columns:
@@ -664,9 +583,14 @@ df_g = (
     .reset_index(drop=True)
 )
 
+df_g["min_prev10"] = df_g.groupby("team_abbr_tmp")["min_prev10"].transform(scale_minutes)
+
 raw_col = "player_name_resolved" if "player_name_resolved" in df_g.columns else ("player_name" if "player_name" in df_g.columns else None)
 raw_vals = df_g[raw_col].tolist() if raw_col else [""] * len(df_g)
 df_g["display_name"] = [resolve_name(p, n, cat) for p, n in zip(df_g["player_id"], raw_vals)]
+
+if not is_proxy:
+    st.info("Vista retrospectiva: la plantilla es la de quienes jugaron, así que no cuenta como verificación. La oficial está en audits/misses_log.csv.")
 
 if is_proxy:
     st.warning(
@@ -690,7 +614,7 @@ st.markdown(
     f'<div class="strip-5">'
     f'<div class="stat-tile match-tile"><div class="stat-k">Partido</div><div class="stat-v">{match_label}</div><div class="stat-s">{selected_date}{" · PROXY" if is_proxy else ""}</div></div>'
     f'<div class="stat-tile"><div class="stat-k">Puntos Esperados</div><div class="stat-v">{int(round(tot_exp))}</div></div>'
-    f'<div class="stat-tile"><div class="stat-k">Rango Min–Max</div><div class="stat-v">{int(round(tot_min))}–{int(round(tot_max))}</div></div>'
+    f'<div class="stat-tile"><div class="stat-k">Rango p10–p90</div><div class="stat-v">{int(round(tot_min))}–{int(round(tot_max))}</div></div>'
     f'<div class="stat-tile"><div class="stat-k">Local</div><div class="stat-v">{home_abbr}</div></div>'
     f'<div class="stat-tile"><div class="stat-k">Visitante</div><div class="stat-v">{away_abbr}</div></div>'
     f'</div>',
@@ -719,16 +643,11 @@ for idx, row in df_g.iterrows():
     tov_real = None if is_proxy else (r_int(row["tov"]) if "tov" in df_g.columns else None)
     pf_real = None if is_proxy else (r_int(row["pf"]) if "pf" in df_g.columns else None)
 
+    reales = {"pts": pts_real, "reb": reb_real, "ast": ast_real, "fg3m": fg3_real, "fg3a": fg3a_real,
+              "fga": fga_real, "fta": fta_real, "tov": tov_real, "pf": pf_real}
     met_lookup[idx] = {
-        "pts": strict_met(pts_real, p_min, p_max, p_exp, "pts"),
-        "reb": strict_met(reb_real, r_min, r_max, r_exp, "reb"),
-        "ast": strict_met(ast_real, a_min, a_max, a_exp, "ast"),
-        "fg3m": strict_met(fg3_real, fg3_exp, fg3_exp, fg3_exp, "fg3m"),
-        "fg3a": strict_met(fg3a_real, fg3a_exp, fg3a_exp, fg3a_exp, "fg3a"),
-        "fga": strict_met(fga_real, fga_exp, fga_exp, fga_exp, "fga"),
-        "fta": strict_met(fta_real, fta_exp, fta_exp, fta_exp, "fta"),
-        "tov": strict_met(tov_real, 0, tov_exp, tov_exp, "tov"),
-        "pf": strict_met(pf_real, 0, pf_exp, pf_exp, "pf"),
+        m: cumple(real, *np.percentile(store[m][idx], [10, 50, 90]), m)
+        for m, real in reales.items() if m in store
     }
     matrix_rows.append({
         "Equipo": row["team_abbr_tmp"], "Jugador": row["display_name"],
@@ -802,7 +721,7 @@ with tab_teams:
                 exp_t, min_t, max_t = int(round(float(np.median(tot)))), int(round(float(np.percentile(tot, 10)))), int(round(float(np.percentile(tot, 90))))
                 r[lbl] = f"{exp_t} ({min_t}–{max_t})"
                 real_sum = np.nan if is_proxy else (df_g.loc[idxs, m].dropna().sum() if m in df_g.columns else np.nan)
-                flags_t[lbl] = (not pd.isna(real_sum)) and (min_t <= real_sum <= max_t)
+                flags_t[lbl] = cumple(real_sum, min_t, exp_t, max_t, m)
         team_met[r["Equipo"]] = flags_t
         rows_t.append(r)
     df_teams = pd.DataFrame(rows_t)
