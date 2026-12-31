@@ -363,6 +363,7 @@ def simulate_game(df_g: pd.DataFrame, n_sim: int = 3000, seed: int = 42):
     teams = df_g["team_id"].unique()
     pace_mult = {t: np.clip(rng.normal(1.0, 0.045, size=n_sim), 0.85, 1.15) for t in teams}
     store = {}
+    max_rpm = {"pts": 1.4, "reb": 0.7, "ast": 0.6, "pf": 0.25, "tov": 0.25, "fg3m": 0.35, "fta": 0.55, "fga": 1.1, "fg3a": 0.7}
     for m in MARKETS:
         rpm_c, mult_c = f"rpm_prev10_{m}", f"opp_mult_{m}"
         if rpm_c not in df_g.columns:
@@ -370,10 +371,11 @@ def simulate_game(df_g: pd.DataFrame, n_sim: int = 3000, seed: int = 42):
         mat = np.zeros((len(df_g), n_sim), dtype=np.float64)
         for i, (_, row) in enumerate(df_g.iterrows()):
             pf = pace_mult[row["team_id"]]
-            min_s = np.clip(rng.normal(row["min_prev10"], 4.5, size=n_sim), 0, 48)
-            opp_f = np.clip(float(row[mult_c]) if pd.notna(row[mult_c]) else 1.0, 0.75, 1.30)
-            rpm = max(float(row[rpm_c]) if pd.notna(row[rpm_c]) else 0.0, 0.0)
-            draws = rng.poisson(np.clip(min_s * rpm * pf * opp_f, 0.02, 80.0)).astype(float)
+            min_s = np.clip(rng.normal(np.clip(float(row["min_prev10"]), 0.0, 42.0), 4.0, size=n_sim), 0, 48)
+            opp_f = np.clip(float(row[mult_c]) if pd.notna(row[mult_c]) else 1.0, 0.80, 1.25)
+            rpm_raw = max(float(row[rpm_c]) if pd.notna(row[rpm_c]) else 0.0, 0.0)
+            rpm = min(rpm_raw, max_rpm.get(m, 1.5))
+            draws = rng.poisson(np.clip(min_s * rpm * pf * opp_f, 0.02, 60.0)).astype(float)
             if m == "pf":
                 draws = np.clip(draws, 0, 6)
             mat[i] = draws
@@ -628,7 +630,10 @@ else:
         """
         WITH ranked AS (
             SELECT *,
-                   ROW_NUMBER() OVER (PARTITION BY team_id, player_id ORDER BY game_date DESC) AS rn
+                   ROW_NUMBER() OVER (
+                       PARTITION BY CAST(team_id AS VARCHAR), CAST(player_id AS VARCHAR)
+                       ORDER BY game_date DESC
+                   ) AS rn
             FROM player_priors_multi
             WHERE CAST(team_id AS VARCHAR) IN (?, ?)
               AND min_prev10 IS NOT NULL
@@ -651,7 +656,14 @@ df_g["team_abbr_tmp"] = df_g["team_id"].map(team_abbr)
 df_g = df_g[df_g["team_abbr_tmp"].isin({away_abbr, home_abbr})].sort_values(
     ["team_abbr_tmp", "game_date", "min_prev10"], ascending=[True, False, False]
 )
-df_g = df_g.drop_duplicates(subset=["team_abbr_tmp", "player_id"], keep="first").reset_index(drop=True)
+df_g = df_g.drop_duplicates(subset=["team_abbr_tmp", "player_id"], keep="first")
+# Limita a rotación activa por equipo para evitar duplicados o inflado de totales
+df_g = (
+    df_g.groupby("team_abbr_tmp", group_keys=False)
+    .head(12)
+    .reset_index(drop=True)
+)
+
 raw_col = "player_name_resolved" if "player_name_resolved" in df_g.columns else ("player_name" if "player_name" in df_g.columns else None)
 raw_vals = df_g[raw_col].tolist() if raw_col else [""] * len(df_g)
 df_g["display_name"] = [resolve_name(p, n, cat) for p, n in zip(df_g["player_id"], raw_vals)]
@@ -667,6 +679,12 @@ store = simulate_game(df_g, n_sim=n_sim)
 
 tot_pts_sim = store["pts"].sum(axis=0)
 tot_min, tot_exp, tot_max = np.percentile(tot_pts_sim, [10, 50, 90])
+
+if tot_exp > 310:
+    st.error(
+        f"Alerta de escala: el total simulado ({int(round(tot_exp))} pts) supera el rango NBA esperado. "
+        f"Revisa si `rpm_prev10_pts` en `player_priors_multi` contiene puntos por partido en lugar de puntos por minuto."
+    )
 
 st.markdown(
     f'<div class="strip-5">'
