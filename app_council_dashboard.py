@@ -454,46 +454,31 @@ n_sim = c_sim.select_slider(
 
 day_games = games_all[games_all["game_date"] == selected_date].reset_index(drop=True)
 
-# Solo cierre / Box scores: hay resultados reales pero no hay priors para simular
-if day_games.empty and selected_date in log_dates:
-    box = con.execute(
-        """
-        SELECT CAST(game_id AS VARCHAR) AS game_id, CAST(team_id AS VARCHAR) AS team_id,
-               CAST(player_id AS VARCHAR) AS player_id, TRY_CAST(home AS BOOLEAN) AS es_local,
-               player_name, min, pts, reb, ast, fg3m, fg3a, fga, fta, tov, pf
-        FROM base_player_logs_multi
-        WHERE SUBSTR(CAST(game_date AS VARCHAR), 1, 10) = ?
-        ORDER BY game_id, es_local, min DESC
-        """,
-        [selected_date],
-    ).df()
-    con.close()
-    st.info(f"Solo cierre / Box scores ({selected_date}). Sin priors para simular.")
-    box["Jugador"] = [
-        cat.get(pid) or (name if isinstance(name, str) else f"ID {pid}")
-        for pid, name in zip(box["player_id"], box["player_name"])
-    ]
-    columnas = {"min": "Min", "pts": "Pts", "reb": "Reb", "ast": "Ast", "fg3m": "3PM",
-                "fg3a": "3PA", "fga": "FGA", "fta": "FTA", "tov": "TOV", "pf": "PF"}
-    for _, game in box.groupby("game_id", sort=True):
-        teams = sorted(
-            (bool(rows["es_local"].fillna(False).iloc[0]), team_abbr(tid), rows)
-            for tid, rows in game.groupby("team_id")
-        ) if game["team_id"].nunique() == 2 else [
-            (False, team_abbr(tid), rows) for tid, rows in game.groupby("team_id")
-        ]
-        title = " @ ".join(f"{abbr} {int(rows['pts'].fillna(0).sum())}" for _, abbr, rows in teams)
-        with st.expander(title, expanded=True):
-            for _, abbr, rows in teams:
-                st.markdown(f"**{abbr}**")
-                st.dataframe(
-                    rows[["Jugador", *columnas]].rename(columns=columnas),
-                    use_container_width=True,
-                    hide_index=True,
-                )
-    st.stop()
-
-slate_games = get_slate_for_date(selected_date) if day_games.empty else []
+# Fechas sin priors: los partidos salen del marcador en línea y de los box scores
+slate_games = []
+if day_games.empty:
+    slate_games = list(get_slate_for_date(selected_date))
+    if selected_date == TODAY_STR and not slate_games:
+        st.warning("No se pudo leer el marcador en línea: solo aparecen partidos que ya tienen box score.")
+    if selected_date in log_dates:
+        vistos = {(g["away"], g["home"]) for g in slate_games}
+        log_games = con.execute(
+            """
+            SELECT CAST(game_id AS VARCHAR) AS game_id,
+                   MAX(CAST(team_id AS VARCHAR)) FILTER (WHERE TRY_CAST(home AS BOOLEAN) = FALSE) AS away_id,
+                   MAX(CAST(team_id AS VARCHAR)) FILTER (WHERE TRY_CAST(home AS BOOLEAN) = TRUE) AS home_id
+            FROM base_player_logs_multi
+            WHERE SUBSTR(CAST(game_date AS VARCHAR), 1, 10) = ?
+            GROUP BY 1
+            ORDER BY 1
+            """,
+            [selected_date],
+        ).df().dropna(subset=["away_id", "home_id"])
+        for gm in log_games.itertuples():
+            away, home = team_abbr(gm.away_id), team_abbr(gm.home_id)
+            if (away, home) not in vistos:
+                slate_games.append({"game_id": gm.game_id, "game_date": selected_date, "away": away,
+                                    "home": home, "label": f"{away} @ {home}", "status": "Final"})
 
 use_live_slate = False
 if not day_games.empty:
@@ -532,7 +517,7 @@ if not game_labels:
     st.stop()
 
 if selected_menu == SLATE_LABEL:
-    if use_live_slate:
+    if use_live_slate and selected_date not in log_dates:
         st.info(
             f"Cartelera ({selected_date}): {len(slate_games)} partidos. "
             f"Sin cierre propio en `player_priors_multi`; las simulaciones de cada duelo usan el último corte por equipo."
@@ -541,15 +526,20 @@ if selected_menu == SLATE_LABEL:
         con.close()
         st.stop()
 
-    day_df = con.execute(
+    if use_live_slate:
+        day_sql = """
+            SELECT *, min AS min_prev10
+            FROM base_player_logs_multi
+            WHERE SUBSTR(CAST(game_date AS VARCHAR), 1, 10) = ?
         """
-        SELECT *
-        FROM player_priors_multi
-        WHERE SUBSTR(CAST(game_date AS VARCHAR), 1, 10) = ?
-          AND min_prev10 IS NOT NULL
-        """,
-        [selected_date],
-    ).df()
+    else:
+        day_sql = """
+            SELECT *
+            FROM player_priors_multi
+            WHERE SUBSTR(CAST(game_date AS VARCHAR), 1, 10) = ?
+              AND min_prev10 IS NOT NULL
+        """
+    day_df = con.execute(day_sql, [selected_date]).df()
     st.markdown(
         f'<div class="strip-5">'
         f'<div class="stat-tile match-tile"><div class="stat-k">Jornada</div><div class="stat-v">{selected_date}</div><div class="stat-s">{len(game_labels)} partidos</div></div>'
@@ -578,6 +568,7 @@ match_label = game_labels[sel_idx]
 away_abbr, home_abbr = game_pairs[sel_idx]
 gid = game_ids[sel_idx]
 is_proxy = False
+cierre = pd.DataFrame()  # resultados reales de una fecha sin priors
 
 if not use_live_slate:
     df_g = con.execute(
@@ -607,10 +598,22 @@ else:
     for col in df_g.columns:
         if col.startswith("opp_mult_"):
             df_g[col] = 1.0
-    if not df_g.empty:
-        for col in ["pts", "reb", "ast", "fg3m", "fg3a", "fga", "fta", "tov", "pf"]:
-            if col in df_g.columns:
-                df_g[col] = np.nan
+    if "base_player_logs_multi" in tables_now:
+        cierre = con.execute(
+            """
+            SELECT CAST(player_id AS VARCHAR) AS pid, CAST(team_id AS VARCHAR) AS tid,
+                   pts, reb, ast, fg3m, fg3a, fga, fta, tov, pf
+            FROM base_player_logs_multi
+            WHERE SUBSTR(CAST(game_date AS VARCHAR), 1, 10) = ?
+              AND CAST(team_id AS VARCHAR) IN (?, ?)
+            """,
+            [selected_date, *tids],
+        ).df()
+    reales_jugador = cierre.drop_duplicates("pid").set_index("pid") if not cierre.empty else None
+    for col in ["pts", "reb", "ast", "fg3m", "fg3a", "fga", "fta", "tov", "pf"]:
+        df_g[col] = df_g["player_id"].astype(str).map(reales_jugador[col]) if reales_jugador is not None else np.nan
+
+sin_real = is_proxy and cierre.empty
 
 if df_g.empty:
     st.warning("No hay jugadores para este partido.")
@@ -618,8 +621,9 @@ if df_g.empty:
     st.stop()
 
 df_g["team_abbr_tmp"] = df_g["team_id"].map(team_abbr)
+orden = ["team_abbr_tmp", "min_prev10"] if is_proxy else ["team_abbr_tmp", "game_date", "min_prev10"]
 df_g = df_g[df_g["team_abbr_tmp"].isin({away_abbr, home_abbr})].sort_values(
-    ["team_abbr_tmp", "game_date", "min_prev10"], ascending=[True, False, False]
+    orden, ascending=[True] + [False] * (len(orden) - 1)
 )
 df_g = df_g.drop_duplicates(subset=["team_abbr_tmp", "player_id"], keep="first")
 # Limita a rotación activa por equipo para evitar duplicados o inflado de totales
@@ -641,7 +645,7 @@ if not is_proxy:
 if is_proxy:
     st.warning(
         f"Proyección **PROXY** para {match_label} ({selected_date}) calculada con el último corte por equipo "
-        f"en `player_priors_multi` (sin cierre oficial de esta fecha)."
+        f"en `player_priors_multi`, anterior a esta fecha. La rotación es estimada."
     )
 
 equipos = sorted(df_g["team_id"].unique().tolist(), key=team_abbr)
@@ -679,15 +683,15 @@ for idx, row in df_g.iterrows():
     tov_exp = int(round(np.median(store["tov"][idx]))) if "tov" in store else 0
     pf_exp = int(round(np.median(store["pf"][idx]))) if "pf" in store else 0
 
-    pts_real = None if is_proxy else (r_int(row["pts"]) if "pts" in df_g.columns else None)
-    reb_real = None if is_proxy else (r_int(row["reb"]) if "reb" in df_g.columns else None)
-    ast_real = None if is_proxy else (r_int(row["ast"]) if "ast" in df_g.columns else None)
-    fg3_real = None if is_proxy else (r_int(row["fg3m"]) if "fg3m" in df_g.columns else None)
-    fg3a_real = None if is_proxy else (r_int(row["fg3a"]) if "fg3a" in df_g.columns else None)
-    fga_real = None if is_proxy else (r_int(row["fga"]) if "fga" in df_g.columns else None)
-    fta_real = None if is_proxy else (r_int(row["fta"]) if "fta" in df_g.columns else None)
-    tov_real = None if is_proxy else (r_int(row["tov"]) if "tov" in df_g.columns else None)
-    pf_real = None if is_proxy else (r_int(row["pf"]) if "pf" in df_g.columns else None)
+    pts_real = None if sin_real else (r_int(row["pts"]) if "pts" in df_g.columns else None)
+    reb_real = None if sin_real else (r_int(row["reb"]) if "reb" in df_g.columns else None)
+    ast_real = None if sin_real else (r_int(row["ast"]) if "ast" in df_g.columns else None)
+    fg3_real = None if sin_real else (r_int(row["fg3m"]) if "fg3m" in df_g.columns else None)
+    fg3a_real = None if sin_real else (r_int(row["fg3a"]) if "fg3a" in df_g.columns else None)
+    fga_real = None if sin_real else (r_int(row["fga"]) if "fga" in df_g.columns else None)
+    fta_real = None if sin_real else (r_int(row["fta"]) if "fta" in df_g.columns else None)
+    tov_real = None if sin_real else (r_int(row["tov"]) if "tov" in df_g.columns else None)
+    pf_real = None if sin_real else (r_int(row["pf"]) if "pf" in df_g.columns else None)
 
     reales = {"pts": pts_real, "reb": reb_real, "ast": ast_real, "fg3m": fg3_real, "fg3a": fg3a_real,
               "fga": fga_real, "fta": fta_real, "tov": tov_real, "pf": pf_real}
@@ -744,7 +748,7 @@ with tab_top5:
     for col_ui, title, abbr in [(c_home, f"Local · {home_abbr}", home_abbr), (c_away, f"Visitante · {away_abbr}", away_abbr)]:
         with col_ui:
             st.markdown(f"#### {title}")
-            for p in top5_team_picks(df_g, store, abbr, is_proxy=is_proxy):
+            for p in top5_team_picks(df_g, store, abbr, is_proxy=sin_real):
                 cls = "" if p["outcome"] == "neutral" else p["outcome"]
                 st.markdown(
                     f'<div class="pick-box {cls}"><div class="pick-top"><span>{p["jugador"]} · {p["linea"]}</span>'
@@ -767,6 +771,8 @@ with tab_teams:
                 exp_t, min_t, max_t = int(round(float(np.median(tot)))), int(round(float(np.percentile(tot, 10)))), int(round(float(np.percentile(tot, 90))))
                 r[lbl] = f"{exp_t} ({min_t}–{max_t})"
                 real_sum = np.nan if is_proxy else (df_g.loc[idxs, m].dropna().sum() if m in df_g.columns else np.nan)
+                if is_proxy and not cierre.empty:  # total real de todo el equipo
+                    real_sum = cierre.loc[cierre["tid"] == str(eq), m].sum(min_count=1)
                 flags_t[lbl] = cumple(real_sum, min_t, exp_t, max_t, m)
         team_met[r["Equipo"]] = flags_t
         rows_t.append(r)
@@ -811,6 +817,8 @@ with tab_conc:
         leader = sub_m.sort_values("Pts · Esperado", ascending=False).iloc[0]
         pts_exp_sum = int(sub_m["Pts · Esperado"].sum())
         pts_real_valid = sub_m["Pts · Real"].dropna()
+        if is_proxy and not cierre.empty:  # incluye a quienes no estaban proyectados
+            pts_real_valid = cierre.loc[cierre["tid"] == str(eq), "pts"].dropna()
         resumen_real = f"Real: <b>{int(pts_real_valid.sum())}</b> ({int(pts_real_valid.sum()) - pts_exp_sum:+d} vs esperado)." if not pts_real_valid.empty else "Sin cierre real registrado."
         st.markdown(
             f'<div class="conc-box"><b>{team_full(eq)} ({abbr})</b> · Esperado: <b>{pts_exp_sum} pts</b> · {resumen_real}<br>'
