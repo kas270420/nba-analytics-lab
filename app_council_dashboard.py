@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 import os
 import shutil
 import tempfile
+import unicodedata
 from pathlib import Path
 from zoneinfo import ZoneInfo
 import duckdb
@@ -51,9 +52,6 @@ NBA_TEAM_NAMES = {
 }
 
 ABBR_TO_TEAM_ID = {v[0]: k for k, v in NBA_TEAM_NAMES.items()}
-
-# Sin agendas escritas a mano: caducan y muestran partidos falsos.
-FALLBACK_SLATE = {}
 
 COUNCIL_FILES = [
     "council/COUNCIL_CHARTER.md",
@@ -233,52 +231,78 @@ def team_full(tid):
     return NBA_TEAM_NAMES[s][1] if s in NBA_TEAM_NAMES else s
 
 
-@st.cache_data(ttl=900)
-def fetch_live_scoreboard_games():
-    url = "https://cdn.nba.com/static/json/liveData/scoreboard/todaysScoreboard_00.json"
-    try:
-        r = requests.get(url, timeout=8, headers={"User-Agent": "Mozilla/5.0"})
-        if r.status_code != 200:
-            return []
-        sb = r.json().get("scoreboard", {})
-        gdate = str(sb.get("gameDate", TODAY_STR))[:10]
-        rows = []
-        for g in sb.get("games", []):
-            away = g.get("awayTeam", {})
-            home = g.get("homeTeam", {})
-            a_abbr = away.get("teamTricode") or team_abbr(away.get("teamId", ""))
-            h_abbr = home.get("teamTricode") or team_abbr(home.get("teamId", ""))
+# Marcador y box scores públicos de ESPN (no oficial, sin clave).
+# No añadir "User-Agent" de navegador: ESPN puede rechazarlo con error 403.
+ESPN_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
+ESPN_ABBR = {"GS": "GSW", "NO": "NOP", "NY": "NYK", "SA": "SAS", "UTAH": "UTA", "WSH": "WAS"}
+
+
+@st.cache_data(ttl=60)
+def espn_marcador(fecha: str):
+    r = requests.get(f"{ESPN_URL}/scoreboard", params={"dates": fecha.replace("-", "")}, timeout=12)
+    r.raise_for_status()
+    games = []
+    for ev in r.json().get("events", []):
+        sides = {c["homeAway"]: c for c in ev["competitions"][0]["competitors"]}
+        away, home = (
+            ESPN_ABBR.get(sides[k]["team"]["abbreviation"], sides[k]["team"]["abbreviation"])
+            for k in ("away", "home")
+        )
+        status = ev["status"]["type"]
+        score = "" if status["state"] == "pre" else f"{sides['away'].get('score', '')}–{sides['home'].get('score', '')}"
+        games.append({
+            "game_id": str(ev["id"]), "event_id": str(ev["id"]), "game_date": fecha,
+            "away": away, "home": home, "label": f"{away} @ {home}",
+            "state": status["state"], "status": status.get("shortDetail", ""), "marcador": score,
+        })
+    return games
+
+
+@st.cache_data(ttl=300)
+def espn_box(event_id: str):
+    r = requests.get(f"{ESPN_URL}/summary", params={"event": event_id}, timeout=12)
+    r.raise_for_status()
+
+    def num(text, part=0):
+        try:
+            return float(str(text).split("-")[part])
+        except (ValueError, IndexError):
+            return np.nan
+
+    rows = []
+    for block in r.json().get("boxscore", {}).get("players", []):
+        abbr = block["team"]["abbreviation"]
+        group = block["statistics"][0]
+        labels = [x.upper() for x in (group.get("names") or group.get("labels") or [])]
+        for item in group.get("athletes", []):
+            values = dict(zip(labels, item.get("stats", [])))
+            if not values or item.get("didNotPlay"):
+                continue
             rows.append({
-                "game_id": str(g.get("gameId", "")),
-                "game_date": gdate,
-                "away": a_abbr,
-                "home": h_abbr,
-                "label": f"{a_abbr} @ {h_abbr}",
-                "status": g.get("gameStatusText", ""),
+                "team": ESPN_ABBR.get(abbr, abbr),
+                "espn_id": str(item["athlete"].get("id", "")),
+                "nombre": item["athlete"]["displayName"],
+                "pts": num(values.get("PTS")), "reb": num(values.get("REB")), "ast": num(values.get("AST")),
+                "fg3m": num(values.get("3PT")), "fg3a": num(values.get("3PT"), 1),
+                "fga": num(values.get("FG"), 1), "fta": num(values.get("FT"), 1),
+                "tov": num(values.get("TO")), "pf": num(values.get("PF")),
             })
-        return rows
-    except Exception:
-        return []
+    return pd.DataFrame(rows)
+
+
+def clave_nombre(name) -> str:
+    """'Nikola Jokić' y 'Nikola Jokic' deben coincidir."""
+    text = unicodedata.normalize("NFKD", str(name)).encode("ascii", "ignore").decode().lower()
+    words = "".join(c for c in text if c.isalnum() or c == " ").split()
+    return " ".join(w for w in words if w not in {"jr", "sr", "ii", "iii", "iv"})
 
 
 def get_slate_for_date(target_date: str):
-    if target_date == TODAY_STR:
-        live = fetch_live_scoreboard_games()
-        live = [g for g in live if g["game_date"] == target_date]
-        if live:
-            return live
-    fallback = FALLBACK_SLATE.get(target_date, [])
-    return [
-        {
-            "game_id": f"{target_date}-{a}-{h}",
-            "game_date": target_date,
-            "away": a,
-            "home": h,
-            "label": f"{a} @ {h}",
-            "status": st_txt,
-        }
-        for a, h, st_txt in fallback
-    ]
+    try:
+        return espn_marcador(target_date)
+    except Exception as e:
+        st.warning(f"No se pudo leer el marcador en línea ({type(e).__name__}: {e}).")
+        return []
 
 
 def load_name_catalog(con, tables_now):
@@ -481,8 +505,6 @@ day_games = games_all[games_all["game_date"] == selected_date].reset_index(drop=
 slate_games = []
 if day_games.empty:
     slate_games = list(get_slate_for_date(selected_date))
-    if selected_date == TODAY_STR and not slate_games:
-        st.warning("No se pudo leer el marcador en línea: solo aparecen partidos que ya tienen box score.")
     if selected_date in log_dates:
         vistos = {(g["away"], g["home"]) for g in slate_games}
         log_games = con.execute(
@@ -540,28 +562,22 @@ if not game_labels:
     st.stop()
 
 if selected_menu == SLATE_LABEL:
-    if use_live_slate and selected_date not in log_dates:
-        st.info(
-            f"Cartelera ({selected_date}): {len(slate_games)} partidos. "
-            f"Sin cierre propio en `player_priors_multi`; las simulaciones de cada duelo usan el último corte por equipo."
+    if use_live_slate:
+        st.info(f"Cartelera ({selected_date}): {len(slate_games)} partidos. Elige uno arriba para ver su proyección.")
+        st.dataframe(
+            pd.DataFrame(slate_games).reindex(columns=["label", "status", "marcador"]).rename(
+                columns={"label": "Partido", "status": "Estado", "marcador": "Marcador (visitante–local)"}),
+            use_container_width=True, hide_index=True,
         )
-        st.dataframe(pd.DataFrame(slate_games)[["label", "status"]], use_container_width=True, hide_index=True)
         con.close()
         st.stop()
 
-    if use_live_slate:
-        day_sql = """
-            SELECT *, min AS min_prev10
-            FROM base_player_logs_multi
-            WHERE SUBSTR(CAST(game_date AS VARCHAR), 1, 10) = ?
-        """
-    else:
-        day_sql = """
-            SELECT *
-            FROM player_priors_multi
-            WHERE SUBSTR(CAST(game_date AS VARCHAR), 1, 10) = ?
-              AND min_prev10 IS NOT NULL
-        """
+    day_sql = """
+        SELECT *
+        FROM player_priors_multi
+        WHERE SUBSTR(CAST(game_date AS VARCHAR), 1, 10) = ?
+          AND min_prev10 IS NOT NULL
+    """
     day_df = con.execute(day_sql, [selected_date]).df()
     st.markdown(
         f'<div class="strip-5">'
@@ -632,6 +648,22 @@ else:
             """,
             [selected_date, *tids],
         ).df()
+    game = slate_games[sel_idx]
+    if game.get("marcador"):
+        st.caption(f"{game['status']} · {match_label}: {game['marcador']}")
+    if cierre.empty and game.get("state") == "post":
+        try:
+            box = espn_box(game["event_id"])
+            nombres = {}
+            for pid, raw in zip(df_g["player_id"], df_g.get("player_name", df_g["player_id"])):
+                nombres[clave_nombre(resolve_name(pid, raw, cat))] = str(pid)
+            if not box.empty:
+                box["pid"] = [nombres.get(clave_nombre(n), f"espn-{i}") for n, i in zip(box["nombre"], box["espn_id"])]
+                box["tid"] = [str(ABBR_TO_TEAM_ID.get(t, t)) for t in box["team"]]
+                cierre = box
+                st.caption("Resultados reales tomados de ESPN.")
+        except Exception as e:
+            st.warning(f"No se pudo leer el box score ({type(e).__name__}: {e}).")
     reales_jugador = cierre.drop_duplicates("pid").set_index("pid") if not cierre.empty else None
     for col in ["pts", "reb", "ast", "fg3m", "fg3a", "fga", "fta", "tov", "pf"]:
         df_g[col] = df_g["player_id"].astype(str).map(reales_jugador[col]) if reales_jugador is not None else np.nan
