@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+import html
 import os
 import shutil
 import tempfile
@@ -394,6 +395,96 @@ def green_css(flag):
     return "background-color: #DCFCE7; color: #14532D; font-weight: 700;" if flag else ""
 
 
+# Cuánto se puede fallar y seguir contando como "cerca". Ajusta aquí cada estadística.
+MARGEN = {"pts": 1, "reb": 1, "ast": 1, "fg3m": 1, "fg3a": 1, "fga": 1, "fta": 1, "tov": 1, "pf": 1}
+COLORES = {"cerca": ("#DCFCE7", "#14532D"), "rango": ("#FEF9C3", "#713F12"), "fuera": ("#FEE2E2", "#7F1D1D")}
+TEXTO_NIVEL = {"cerca": "Cerca", "rango": "En rango", "fuera": "Fuera", None: "Sin dato"}
+
+
+def nivel(real, esp, lo, hi, market):
+    if real is None or pd.isna(real):
+        return None
+    if abs(real - esp) <= MARGEN[market]:
+        return "cerca"
+    return "rango" if lo <= real <= hi else "fuera"
+
+
+def css_nivel(n):
+    if n not in COLORES:
+        return ""
+    fondo, letra = COLORES[n]
+    return f"background-color:{fondo};color:{letra};font-weight:700;"
+
+
+# Encabezado agrupado del box score: (grupo, estadística, subcolumnas)
+GRUPOS = [
+    ("Puntos", [("pts", "", ["esperado", "min", "max", "real"])]),
+    ("Rebotes", [("reb", "", ["esperado", "min", "max", "real"])]),
+    ("Asistencias", [("ast", "", ["esperado", "min", "max", "real"])]),
+    ("Triples", [("fg3m", "", ["esperado", "real"])]),
+    ("Intentos", [("fg3a", "3P", ["esperado", "real"]), ("fga", "Campo", ["esperado", "real"]),
+                  ("fta", "Libres", ["esperado", "real"])]),
+    ("Faltas", [("pf", "Cometidas", ["esperado", "real"])]),
+    ("Pérdidas", [("tov", "", ["esperado", "real"])]),
+]
+CORTO = {"esperado": "Esp.", "min": "Min", "max": "Max", "real": "Real"}
+
+
+def tabla_box_score(filas, datos):
+    """filas: [(idx, equipo, jugador, minutos)]; datos[idx][mercado] = (esp, min, max, real)."""
+    top = ['<th rowspan="2" class="fija c1">Equipo</th><th rowspan="2" class="fija c2">Jugador</th><th rowspan="2">Min.</th>']
+    low = []
+    for grupo, partes in GRUPOS:
+        top.append(f'<th colspan="{sum(len(c) for _, _, c in partes)}" class="g">{grupo}</th>')
+        for _, titulo, cols in partes:
+            for i, col in enumerate(cols):
+                etiqueta = f"{titulo} {CORTO[col]}" if titulo else CORTO[col]
+                low.append(f'<th class="{"g" if i == 0 else ""}">{etiqueta}</th>')
+    body = []
+    for idx, equipo, jugador, minutos in filas:
+        tds = [f'<td class="fija c1">{html.escape(str(equipo))}</td><td class="fija c2">{html.escape(str(jugador))}</td><td>{minutos}</td>']
+        for _, partes in GRUPOS:
+            for market, _, cols in partes:
+                esp, lo, hi, real = datos[idx][market]
+                for i, col in enumerate(cols):
+                    cls = ' class="g"' if i == 0 else ""
+                    if col != "real":
+                        tds.append(f'<td{cls}>{ {"esperado": esp, "min": lo, "max": hi}[col]}</td>')
+                    elif real is None:
+                        tds.append(f'<td{cls}>—</td>')
+                    else:
+                        n = nivel(real, esp, lo, hi, market)
+                        tds.append(f'<td style="{css_nivel(n)}" title="Rango {lo}–{hi}">{real} <small>({real - esp:+d})</small></td>')
+        body.append("<tr>" + "".join(tds) + "</tr>")
+    css = (
+        "<style>.bx{overflow:auto;max-height:560px;border:1px solid #E5E7EB;border-radius:10px;background:#fff}"
+        ".bx table{border-collapse:separate;border-spacing:0;font-size:.82rem;white-space:nowrap;width:100%;color:#111827}"
+        ".bx th,.bx td{padding:5px 8px;border-bottom:1px solid #E5E7EB;text-align:right;margin:0}"
+        ".bx th{position:sticky;top:0;background:#F3F4F6;z-index:2;text-align:center;height:30px}"
+        ".bx tr:nth-child(2) th{top:30px}.bx .g{border-left:2px solid #CBD5E1}"
+        ".bx .fija{position:sticky;background:#fff;text-align:left;z-index:1}"
+        ".bx th.fija{background:#F3F4F6;z-index:3}.bx .c1{left:0;width:52px;min-width:52px}.bx .c2{left:68px}</style>"
+    )
+    return (f'{css}<div class="bx"><table><thead><tr>{"".join(top)}</tr><tr>{"".join(low)}</tr></thead>'
+            f'<tbody>{"".join(body)}</tbody></table></div>')
+
+
+def barra_semaforo(etiqueta, niveles):
+    evaluados = [n for n in niveles if n]
+    total, sin_dato = len(evaluados), len(niveles) - len(evaluados)
+    if not total:
+        return f"**{etiqueta}:** sin resultados todavía."
+    partes, texto = [], []
+    for clave in ("cerca", "rango", "fuera"):
+        c = evaluados.count(clave)
+        pct = 100 * c / total
+        partes.append(f'<div style="width:{pct:.2f}%;background:{COLORES[clave][0]}"></div>')
+        texto.append(f"{TEXTO_NIVEL[clave]} <b>{pct:.0f}%</b> ({c})")
+    return (f'<div style="margin-bottom:12px"><b>{etiqueta}</b> · {total} evaluados · {sin_dato} sin dato'
+            f'<div style="display:flex;height:16px;border-radius:8px;overflow:hidden;border:1px solid #CBD5E1">{"".join(partes)}</div>'
+            f'<small>{" · ".join(texto)}</small></div>')
+
+
 def ring_svg(pct, label, detail):
     pct = max(0, min(100, int(round(pct))))
     r = 30
@@ -726,7 +817,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-matrix_rows, met_lookup = [], {}
+matrix_rows, datos_box = [], {}
 for idx, row in df_g.iterrows():
     p_min, p_exp, p_max = np.percentile(store["pts"][idx], [10, 50, 90])
     r_min, r_exp, r_max = np.percentile(store["reb"][idx], [10, 50, 90])
@@ -750,10 +841,10 @@ for idx, row in df_g.iterrows():
 
     reales = {"pts": pts_real, "reb": reb_real, "ast": ast_real, "fg3m": fg3_real, "fg3a": fg3a_real,
               "fga": fga_real, "fta": fta_real, "tov": tov_real, "pf": pf_real}
-    met_lookup[idx] = {
-        m: cumple(real, *np.percentile(store[m][idx], [10, 50, 90]), m)
-        for m, real in reales.items() if m in store
-    }
+    datos_box[idx] = {}
+    for m, real in reales.items():
+        lo, esp, hi = (int(round(float(q))) for q in np.percentile(store[m][idx], [10, 50, 90]))
+        datos_box[idx][m] = (esp, lo, hi, None if real is None or pd.isna(real) else int(real))
     matrix_rows.append({
         "Equipo": row["team_abbr_tmp"], "Jugador": row["display_name"],
         "Minutos": int(round(float(row["min_prev10"]))),
@@ -773,30 +864,11 @@ with tab_future:
     eq_vis = [team_abbr(e) for e in equipos]
     eq_filter = st.pills("Equipos", options=eq_vis, default=eq_vis, selection_mode="multi", key=f"flt_{selected_date}_{sel_idx}")
     view_m = df_matrix[df_matrix["Equipo"].isin(eq_filter)] if eq_filter else df_matrix
-    col_map = {
-        "Pts · Esperado": "pts", "Pts · Real": "pts", "Reb · Esperado": "reb", "Reb · Real": "reb",
-        "Ast · Esperado": "ast", "Ast · Real": "ast", "Triples": "fg3m", "Intentos 3P": "fg3a",
-        "Intentos Campo": "fga", "Intentos Libres": "fta", "Pérdidas": "tov", "Faltas": "pf",
-    }
-
-    def style_green_strict(row):
-        styles = [""] * len(row)
-        flags = met_lookup.get(row.name, {})
-        for col_name, m_key in col_map.items():
-            if col_name in row.index and flags.get(m_key, False):
-                styles[row.index.get_loc(col_name)] = green_css(True)
-        return styles
-
-    styled_matrix = view_m.style.apply(style_green_strict, axis=1).format(
-        {c: "{:.0f}" for c in view_m.columns if c not in {"Equipo", "Jugador"}}, na_rep="—"
-    )
-    st.dataframe(
-        styled_matrix, use_container_width=True, hide_index=True, height=540,
-        column_config={
-            "Equipo": st.column_config.TextColumn("Equipo", pinned=True),
-            "Jugador": st.column_config.TextColumn("Jugador", pinned=True, width="medium"),
-        },
-    )
+    filas = [(i, r["Equipo"], r["Jugador"], r["Minutos"]) for i, r in view_m.iterrows()]
+    st.markdown(tabla_box_score(filas, datos_box), unsafe_allow_html=True)
+    st.caption("Color de la columna Real: verde = a 1 o menos de lo esperado · amarillo = dentro del rango "
+               "min–max · rojo = fuera del rango. Entre paréntesis, la diferencia. "
+               "Faltas recibidas y robos no aparecen porque el modelo no los proyecta.")
 
 with tab_top5:
     c_home, c_away = st.columns(2, gap="medium")
@@ -838,29 +910,26 @@ with tab_teams:
     )
 
 with tab_sem:
-    sem_rows, rings = [], []
-    for mk, lbl, exp_c, min_c, max_c, real_c in [
-        ("pts", "Puntos", "Pts · Esperado", "Pts · Min", "Pts · Max", "Pts · Real"),
-        ("reb", "Rebotes", "Reb · Esperado", "Reb · Min", "Reb · Max", "Reb · Real"),
-        ("ast", "Asistencias", "Ast · Esperado", "Ast · Min", "Ast · Max", "Ast · Real"),
-    ]:
-        ok_cnt, tot_cnt = 0, 0
+    st.caption("Solo cuenta a jugadores proyectados que tienen resultado real. Verde = a 1 o menos; "
+               "amarillo = dentro del rango; rojo = fuera. El rango debería contener cerca del 80% de los casos, "
+               "así que mira sobre todo el porcentaje verde.")
+    sem_rows = []
+    for mk, lbl in [("pts", "Puntos"), ("reb", "Rebotes"), ("ast", "Asistencias")]:
+        niveles = []
         for idx in df_g.index:
-            r_item = df_matrix.loc[idx]
-            real_v = r_item[real_c]
-            ok = bool(met_lookup.get(idx, {}).get(mk, False))
-            if real_v is not None and not pd.isna(real_v):
-                tot_cnt += 1
-                if ok:
-                    ok_cnt += 1
-            sem_rows.append({"Equipo": r_item["Equipo"], "Jugador": r_item["Jugador"], "Criterio": lbl, "Esperado": r_item[exp_c], "Min": r_item[min_c], "Max": r_item[max_c], "Real": real_v, "Cumplió": "VERDE" if ok else "—"})
-        rings.append(ring_svg((ok_cnt / tot_cnt * 100.0) if tot_cnt else 0.0, lbl, f"{ok_cnt}/{tot_cnt} evaluados"))
-    st.markdown(f'<div class="ring-grid">{"".join(rings)}</div>', unsafe_allow_html=True)
+            esp, lo, hi, real = datos_box[idx][mk]
+            n = nivel(real, esp, lo, hi, mk)
+            niveles.append(n)
+            sem_rows.append({"Equipo": df_matrix.loc[idx, "Equipo"], "Jugador": df_matrix.loc[idx, "Jugador"],
+                             "Criterio": lbl, "Esperado": esp, "Min": lo, "Max": hi, "Real": real,
+                             "Diferencia": None if real is None else real - esp, "Resultado": TEXTO_NIVEL[n]})
+        st.markdown(barra_semaforo(lbl, niveles), unsafe_allow_html=True)
     df_sem = pd.DataFrame(sem_rows)
+    por_texto = {v: k for k, v in TEXTO_NIVEL.items()}
     st.dataframe(
-        df_sem.style.map(lambda v: green_css(v == "VERDE"), subset=["Cumplió"]).format({"Esperado": "{:.0f}", "Min": "{:.0f}", "Max": "{:.0f}", "Real": "{:.0f}"}, na_rep="—"),
+        df_sem.style.map(lambda v: css_nivel(por_texto.get(v)), subset=["Resultado"]).format(
+            {c: "{:.0f}" for c in ["Esperado", "Min", "Max", "Real", "Diferencia"]}, na_rep="—"),
         use_container_width=True, hide_index=True,
-        column_config={"Equipo": st.column_config.TextColumn("Equipo", pinned=True), "Jugador": st.column_config.TextColumn("Jugador", pinned=True)},
     )
 
 with tab_conc:
