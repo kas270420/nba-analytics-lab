@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta
 import os
+import shutil
+import tempfile
 from pathlib import Path
 from zoneinfo import ZoneInfo
 import duckdb
@@ -308,6 +310,27 @@ def r_int(val):
     return int(round(float(val)))
 
 
+def abrir_base():
+    """Abre una COPIA de la base.
+
+    La app y GitHub comparten nba_lab.duckdb: cuando el pipeline lo actualiza, el servidor
+    lo cambia mientras la app sigue encendida. Cada versión se copia con un nombre propio.
+    """
+    info = os.stat(DB_PATH)
+    copia = Path(tempfile.gettempdir()) / f"nba_lab_{info.st_mtime_ns}_{info.st_size}.duckdb"
+    try:
+        if not copia.exists():
+            fd, parcial = tempfile.mkstemp(suffix=".parcial")
+            os.close(fd)
+            shutil.copyfile(DB_PATH, parcial)
+            os.replace(parcial, copia)
+        return duckdb.connect(str(copia), read_only=True)
+    except Exception as e:
+        copia.unlink(missing_ok=True)
+        st.error(f"No se pudo abrir la base de datos ({info.st_size:,} bytes). Detalle: {e}")
+        st.stop()
+
+
 @st.cache_data(ttl=300)
 def check_council_gate():
     missing = [p for p in COUNCIL_FILES
@@ -393,7 +416,7 @@ if not os.path.exists(DB_PATH):
     st.error("No se encontró nba_lab.duckdb")
     st.stop()
 
-con = duckdb.connect(DB_PATH, read_only=True)
+con = abrir_base()
 tables_now = set(con.execute("SHOW TABLES").df()["name"].tolist())
 if "player_priors_multi" not in tables_now:
     st.error(f"Falta `player_priors_multi`. Tablas: {sorted(tables_now)}")
