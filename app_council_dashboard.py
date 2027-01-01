@@ -406,8 +406,15 @@ db_dates = con.execute(
     "SELECT DISTINCT SUBSTR(CAST(game_date AS VARCHAR), 1, 10) AS d FROM player_priors_multi ORDER BY d DESC"
 ).df()["d"].tolist()
 
+log_dates = []
+if "base_player_logs_multi" in tables_now:
+    log_dates = con.execute(
+        "SELECT DISTINCT SUBSTR(CAST(game_date AS VARCHAR), 1, 10) AS d FROM base_player_logs_multi "
+        "WHERE game_date IS NOT NULL"
+    ).df()["d"].tolist()
+
 future_dates = [(TODAY_DATE + timedelta(days=d)).isoformat() for d in range(1, FUTURE_DAYS + 1)]
-date_options = sorted(set(db_dates + [TODAY_STR] + future_dates), reverse=True)
+date_options = sorted(set(db_dates + log_dates + [TODAY_STR] + future_dates), reverse=True)
 logs_until = None
 if "base_player_logs_multi" in tables_now:
     logs_until = con.execute("SELECT MAX(SUBSTR(CAST(game_date AS VARCHAR), 1, 10)) FROM base_player_logs_multi").fetchone()[0]
@@ -429,7 +436,6 @@ games_all = con.execute("""
     ORDER BY 2 DESC, 1 DESC
 """).df().dropna(subset=["away_id", "home_id"])
 
-st.markdown('<div class="nav-shell">', unsafe_allow_html=True)
 c_date, c_sim, c_pick = st.columns([1.35, 1.25, 4.9], gap="medium")
 
 selected_date = c_date.selectbox(
@@ -447,6 +453,46 @@ n_sim = c_sim.select_slider(
 )
 
 day_games = games_all[games_all["game_date"] == selected_date].reset_index(drop=True)
+
+# Solo cierre / Box scores: hay resultados reales pero no hay priors para simular
+if day_games.empty and selected_date in log_dates:
+    box = con.execute(
+        """
+        SELECT CAST(game_id AS VARCHAR) AS game_id, CAST(team_id AS VARCHAR) AS team_id,
+               CAST(player_id AS VARCHAR) AS player_id, TRY_CAST(home AS BOOLEAN) AS es_local,
+               player_name, min, pts, reb, ast, fg3m, fg3a, fga, fta, tov, pf
+        FROM base_player_logs_multi
+        WHERE SUBSTR(CAST(game_date AS VARCHAR), 1, 10) = ?
+        ORDER BY game_id, es_local, min DESC
+        """,
+        [selected_date],
+    ).df()
+    con.close()
+    st.info(f"Solo cierre / Box scores ({selected_date}). Sin priors para simular.")
+    box["Jugador"] = [
+        cat.get(pid) or (name if isinstance(name, str) else f"ID {pid}")
+        for pid, name in zip(box["player_id"], box["player_name"])
+    ]
+    columnas = {"min": "Min", "pts": "Pts", "reb": "Reb", "ast": "Ast", "fg3m": "3PM",
+                "fg3a": "3PA", "fga": "FGA", "fta": "FTA", "tov": "TOV", "pf": "PF"}
+    for _, game in box.groupby("game_id", sort=True):
+        teams = sorted(
+            (bool(rows["es_local"].fillna(False).iloc[0]), team_abbr(tid), rows)
+            for tid, rows in game.groupby("team_id")
+        ) if game["team_id"].nunique() == 2 else [
+            (False, team_abbr(tid), rows) for tid, rows in game.groupby("team_id")
+        ]
+        title = " @ ".join(f"{abbr} {int(rows['pts'].fillna(0).sum())}" for _, abbr, rows in teams)
+        with st.expander(title, expanded=True):
+            for _, abbr, rows in teams:
+                st.markdown(f"**{abbr}**")
+                st.dataframe(
+                    rows[["Jugador", *columnas]].rename(columns=columnas),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+    st.stop()
+
 slate_games = get_slate_for_date(selected_date) if day_games.empty else []
 
 use_live_slate = False
